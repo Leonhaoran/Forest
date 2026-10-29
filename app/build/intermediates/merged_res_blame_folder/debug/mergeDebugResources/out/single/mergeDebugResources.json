@@ -1,0 +1,46 @@
+[
+    {
+        "merged": "com.habitforest.mvp.app-debug-3:/mipmap-hdpi_ic_launcher_round.png.flat",
+        "source": "com.habitforest.mvp.app-main-5:/mipmap-hdpi/ic_launcher_round.png"
+    },
+    {
+        "merged": "com.habitforest.mvp.app-debug-3:/mipmap-xxxhdpi_ic_launcher_round.png.flat",
+        "source": "com.habitforest.mvp.app-main-5:/mipmap-xxxhdpi/ic_launcher_round.png"
+    },
+    {
+        "merged": "com.habitforest.mvp.app-debug-3:/mipmap-xhdpi_ic_launcher.png.flat",
+        "source": "com.habitforest.mvp.app-main-5:/mipmap-xhdpi/ic_launcher.png"
+    },
+    {
+        "merged": "com.habitforest.mvp.app-debug-3:/mipmap-hdpi_ic_launcher.png.flat",
+        "source": "com.habitforest.mvp.app-main-5:/mipmap-hdpi/ic_launcher.png"
+    },
+    {
+        "merged": "com.habitforest.mvp.app-debug-3:/mipmap-mdpi_ic_launcher_round.png.flat",
+        "source": "com.habitforest.mvp.app-main-5:/mipmap-mdpi/ic_launcher_round.png"
+    },
+    {
+        "merged": "com.habitforest.mvp.app-debug-3:/mipmap-xxhdpi_ic_launcher.png.flat",
+        "source": "com.habitforest.mvp.app-main-5:/mipmap-xxhdpi/ic_launcher.png"
+    },
+    {
+        "merged": "com.habitforest.mvp.app-debug-3:/mipmap-xxxhdpi_ic_launcher.png.flat",
+        "source": "com.habitforest.mvp.app-main-5:/mipmap-xxxhdpi/ic_launcher.png"
+    },
+    {
+        "merged": "com.habitforest.mvp.app-debug-3:/mipmap-xxhdpi_ic_launcher_round.png.flat",
+        "source": "com.habitforest.mvp.app-main-5:/mipmap-xxhdpi/ic_launcher_round.png"
+    },
+    {
+        "merged": "com.habitforest.mvp.app-debug-3:/drawable-nodpi_habit_forest_icon_source.png.flat",
+        "source": "com.habitforest.mvp.app-main-5:/drawable-nodpi/habit_forest_icon_source.png"
+    },
+    {
+        "merged": "com.habitforest.mvp.app-debug-3:/mipmap-mdpi_ic_launcher.png.flat",
+        "source": "com.habitforest.mvp.app-main-5:/mipmap-mdpi/ic_launcher.png"
+    },
+    {
+        "merged": "com.habitforest.mvp.app-debug-3:/mipmap-xhdpi_ic_launcher_round.png.flat",
+        "source": "com.habitforest.mvp.app-main-5:/mipmap-xhdpi/ic_launcher_round.png"
+    }
+]

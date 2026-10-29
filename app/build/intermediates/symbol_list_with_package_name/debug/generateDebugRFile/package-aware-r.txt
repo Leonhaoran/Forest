@@ -1,0 +1,5 @@
+com.habitforest.mvp
+drawable habit_forest_icon_source
+mipmap ic_launcher
+mipmap ic_launcher_round
+style AppTheme
