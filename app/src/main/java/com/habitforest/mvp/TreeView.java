@@ -1,20 +1,54 @@
 package com.habitforest.mvp;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.Path;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.util.SparseArray;
 import android.view.View;
 
+/**
+ * Growth-stage renderer for the three illustrated species in the MVP.
+ */
 final class TreeView extends View {
-    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final int[][] TREE_STAGES = {
+            {
+                    R.drawable.oak_stage_1,
+                    R.drawable.oak_stage_2,
+                    R.drawable.oak_stage_3,
+                    R.drawable.oak_stage_4,
+                    R.drawable.oak_stage_5,
+                    R.drawable.oak_stage_6
+            },
+            {
+                    R.drawable.pine_stage_1,
+                    R.drawable.pine_stage_2,
+                    R.drawable.pine_stage_3,
+                    R.drawable.pine_stage_4,
+                    R.drawable.pine_stage_5,
+                    R.drawable.pine_stage_6
+            },
+            {
+                    R.drawable.palm_stage_1,
+                    R.drawable.palm_stage_2,
+                    R.drawable.palm_stage_3,
+                    R.drawable.palm_stage_4,
+                    R.drawable.palm_stage_5,
+                    R.drawable.palm_stage_6
+            }
+    };
+    private static final SparseArray<Bitmap> TREE_BITMAPS = new SparseArray<>();
+    private final Paint accentPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint imagePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private Habit habit;
 
     TreeView(Context context, Habit habit) {
         super(context);
         this.habit = habit;
-        setMinimumHeight(dp(190));
+        setMinimumHeight(dp(150));
     }
 
     void setHabit(Habit habit) {
@@ -25,87 +59,74 @@ final class TreeView extends View {
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        float w = getWidth();
-        float h = getHeight();
-        float cx = w / 2f;
-        float ground = h - dp(22);
+        float width = getWidth();
+        float height = getHeight();
+        float cx = width / 2f;
+        float ground = height - dp(18);
         int stage = habit.stage();
         Habit.Health health = habit.health();
-
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(Color.rgb(224, 211, 180));
-        canvas.drawOval(cx - dp(74), ground - dp(8), cx + dp(74), ground + dp(10), paint);
-
-        if (stage == 0) {
-            paint.setColor(health == Habit.Health.WITHERED ? Color.rgb(135, 104, 75) : Color.rgb(116, 78, 49));
-            canvas.drawOval(cx - dp(18), ground - dp(18), cx + dp(18), ground + dp(2), paint);
-            return;
-        }
-
-        float trunkHeight = dp(40 + stage * 16);
-        float top = ground - trunkHeight;
-        int trunkColor = health == Habit.Health.WITHERED ? Color.rgb(118, 93, 72) : Color.rgb(126, 82, 49);
-        paint.setColor(trunkColor);
-        paint.setStrokeWidth(dp(stage < 3 ? 7 : 12));
-        paint.setStrokeCap(Paint.Cap.ROUND);
-        canvas.drawLine(cx, ground, cx, top, paint);
-
-        if (stage >= 2) {
-            paint.setStrokeWidth(dp(stage < 4 ? 5 : 7));
-            canvas.drawLine(cx, top + trunkHeight * .45f, cx - dp(34 + stage * 3), top + dp(18), paint);
-            canvas.drawLine(cx, top + trunkHeight * .38f, cx + dp(34 + stage * 3), top + dp(8), paint);
-        }
-        if (stage >= 4) {
-            canvas.drawLine(cx, top + trunkHeight * .68f, cx - dp(48), top + trunkHeight * .48f, paint);
-            canvas.drawLine(cx, top + trunkHeight * .62f, cx + dp(50), top + trunkHeight * .40f, paint);
-        }
-
-        int leafColor = leafColor(health);
-        paint.setColor(leafColor);
-        float droop = health == Habit.Health.THIRSTY ? dp(8) : health == Habit.Health.DORMANT ? dp(14) : 0;
-        drawLeaf(canvas, cx, top + droop, dp(29 + stage * 2));
-        drawLeaf(canvas, cx - dp(38), top + dp(22) + droop, dp(24 + stage));
-        drawLeaf(canvas, cx + dp(38), top + dp(15) + droop, dp(25 + stage));
-        if (stage >= 3) {
-            drawLeaf(canvas, cx - dp(58), top + dp(52) + droop, dp(27));
-            drawLeaf(canvas, cx + dp(59), top + dp(48) + droop, dp(28));
-            drawLeaf(canvas, cx, top + dp(46) + droop, dp(32));
-        }
-        if (stage >= 5 && health != Habit.Health.WITHERED) {
-            paint.setColor(Color.rgb(239, 168, 151));
-            canvas.drawCircle(cx - dp(43), top + dp(15), dp(7), paint);
-            canvas.drawCircle(cx + dp(39), top + dp(6), dp(7), paint);
-            canvas.drawCircle(cx + dp(5), top + dp(39), dp(7), paint);
-        }
-        if (health == Habit.Health.RECOVERING) drawRecoverySpark(canvas, cx, top);
+        drawStage(canvas, cx, ground, width, height, habit.species, stage, health);
     }
 
-    private void drawLeaf(Canvas canvas, float x, float y, float radius) {
-        Path path = new Path();
-        path.moveTo(x, y - radius);
-        path.cubicTo(x + radius, y - radius, x + radius, y + radius * .55f, x, y + radius);
-        path.cubicTo(x - radius, y + radius * .55f, x - radius, y - radius, x, y - radius);
-        canvas.drawPath(path, paint);
+    private void drawStage(Canvas canvas, float cx, float ground, float width, float height,
+                           int species, int stage, Habit.Health health) {
+        Bitmap bitmap = stageBitmap(species, stage);
+        if (bitmap == null) return;
+
+        float size = Math.min(width * .96f, height * .96f);
+        float left = cx - size / 2f;
+        float top = ground - size + dp(10);
+        RectF destination = new RectF(left, top, left + size, top + size);
+
+        imagePaint.setAlpha(alphaFor(health));
+        canvas.drawBitmap(bitmap, null, destination, imagePaint);
+        imagePaint.setAlpha(255);
+        drawHealthCue(canvas, cx, ground, size, health);
     }
 
-    private void drawRecoverySpark(Canvas canvas, float cx, float top) {
-        paint.setColor(Color.rgb(244, 190, 74));
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(dp(3));
-        canvas.drawCircle(cx + dp(70), top + dp(8), dp(10), paint);
-        canvas.drawLine(cx + dp(70), top - dp(10), cx + dp(70), top - dp(18), paint);
-        canvas.drawLine(cx + dp(88), top + dp(8), cx + dp(96), top + dp(8), paint);
-        paint.setStyle(Paint.Style.FILL);
+    private Bitmap stageBitmap(int species, int stage) {
+        int safeSpecies = Math.max(0, Math.min(TREE_STAGES.length - 1, species));
+        int safeStage = Math.max(0, Math.min(TREE_STAGES[safeSpecies].length - 1, stage));
+        int resourceId = TREE_STAGES[safeSpecies][safeStage];
+        Bitmap cached = TREE_BITMAPS.get(resourceId);
+        if (cached != null && !cached.isRecycled()) return cached;
+
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inSampleSize = 2;
+        Bitmap decoded = BitmapFactory.decodeResource(getResources(), resourceId, options);
+        if (decoded != null) TREE_BITMAPS.put(resourceId, decoded);
+        return decoded;
     }
 
-    private int leafColor(Habit.Health health) {
+    private void drawHealthCue(Canvas canvas, float cx, float ground, float size, Habit.Health health) {
+        accentPaint.setTextAlign(Paint.Align.CENTER);
+        accentPaint.setTypeface(Typeface.create("sans", Typeface.NORMAL));
+        accentPaint.setTextSize(dp(17));
+        accentPaint.setAlpha(255);
         switch (health) {
-            case THIRSTY: return Color.rgb(143, 156, 86);
-            case DORMANT: return Color.rgb(155, 133, 91);
-            case WITHERED: return Color.rgb(137, 105, 76);
-            case RECOVERING: return Color.rgb(92, 157, 103);
-            case NEW: return Color.rgb(98, 158, 111);
-            default: return Color.rgb(55, 132, 82);
+            case THIRSTY:
+                canvas.drawText("💧", cx + size * .42f, ground - size * .62f, accentPaint);
+                break;
+            case DORMANT:
+                canvas.drawText("💤", cx + size * .36f, ground - size * .66f, accentPaint);
+                break;
+            case RECOVERING:
+                canvas.drawText("✨", cx + size * .40f, ground - size * .66f, accentPaint);
+                break;
+            case WITHERED:
+                canvas.drawText("🍂", cx + size * .38f, ground - size * .18f, accentPaint);
+                break;
+            default:
+                break;
+        }
+    }
+
+    private int alphaFor(Habit.Health health) {
+        switch (health) {
+            case THIRSTY: return 215;
+            case DORMANT: return 170;
+            case WITHERED: return 105;
+            default: return 255;
         }
     }
 

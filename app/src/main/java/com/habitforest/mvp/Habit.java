@@ -1,32 +1,44 @@
 package com.habitforest.mvp;
 
 import org.json.JSONException;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 final class Habit {
     static final int[] STAGE_THRESHOLDS = {0, 1, 3, 5, 8, 14};
-    static final String[] STAGE_NAMES = {"种子", "萌芽", "幼苗", "小树", "茂盛", "开花"};
+    static final String[] STAGE_NAMES = {"种子", "萌发", "出芽", "幼苗", "小树", "成年树"};
 
     final String id;
     String name;
     int waterCount;
     String lastWatered;
     String recoveredOn;
+    int species;
+    final List<String> wateringDates;
 
     Habit(String name) {
-        this(UUID.randomUUID().toString(), name, 0, "", "");
+        this(UUID.randomUUID().toString(), name, 0, "", "", 0, new ArrayList<>());
     }
 
-    private Habit(String id, String name, int waterCount, String lastWatered, String recoveredOn) {
+    Habit(String name, int species) {
+        this(UUID.randomUUID().toString(), name, 0, "", "", species, new ArrayList<>());
+    }
+
+    private Habit(String id, String name, int waterCount, String lastWatered, String recoveredOn,
+                  int species, List<String> wateringDates) {
         this.id = id;
         this.name = name;
         this.waterCount = waterCount;
         this.lastWatered = lastWatered;
         this.recoveredOn = recoveredOn;
+        this.species = species;
+        this.wateringDates = wateringDates;
     }
 
     boolean wateredToday() {
@@ -39,6 +51,7 @@ final class Habit {
         waterCount += 1;
         if (gap >= 2 && gap < Long.MAX_VALUE) recoveredOn = today();
         lastWatered = today();
+        wateringDates.add(today());
     }
 
     int stage() {
@@ -80,16 +93,32 @@ final class Habit {
         object.put("waterCount", waterCount);
         object.put("lastWatered", lastWatered);
         object.put("recoveredOn", recoveredOn);
+        object.put("species", species);
+        JSONArray dates = new JSONArray();
+        for (String date : wateringDates) dates.put(date);
+        object.put("wateringDates", dates);
         return object;
     }
 
     static Habit fromJson(JSONObject object) {
+        List<String> dates = new ArrayList<>();
+        JSONArray array = object.optJSONArray("wateringDates");
+        if (array != null) {
+            for (int i = 0; i < array.length(); i++) {
+                String date = array.optString(i, "");
+                if (!date.isEmpty()) dates.add(date);
+            }
+        }
+        String lastWatered = object.optString("lastWatered", "");
+        if (dates.isEmpty() && !lastWatered.isEmpty()) dates.add(lastWatered);
         return new Habit(
                 object.optString("id", UUID.randomUUID().toString()),
                 object.optString("name", "我的习惯"),
                 object.optInt("waterCount", 0),
-                object.optString("lastWatered", ""),
-                object.optString("recoveredOn", "")
+                lastWatered,
+                object.optString("recoveredOn", ""),
+                Math.max(0, Math.min(2, object.optInt("species", 0))),
+                dates
         );
     }
 
