@@ -1,16 +1,26 @@
 package com.habitforest.mvp;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.Dialog;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
+import android.content.ComponentName;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.Build;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.provider.Settings;
+import android.net.Uri;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.view.Gravity;
@@ -21,6 +31,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.animation.PathInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -32,6 +43,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.time.format.TextStyle;
@@ -46,7 +58,8 @@ import java.util.Set;
 import java.util.TreeMap;
 
 public final class MainActivity extends Activity {
-    private static final int MAX_HABITS = 3;
+    private static final int MAX_HABITS = 5;
+    private static final int REQUEST_NOTIFICATIONS = 41;
     private static final int BG = Color.rgb(245, 241, 232);
     private static final int SURFACE = Color.WHITE;
     private static final int TEXT = Color.rgb(38, 58, 46);
@@ -61,6 +74,8 @@ public final class MainActivity extends Activity {
     private static final String DEVELOPER_SETTINGS = "habit_forest_developer_settings";
     private static final String DEVELOPER_ENABLED = "enabled";
     private static final String DEVELOPER_DATE_PREFIX = "date_";
+    private static final String ONBOARDING_SETTINGS = "habit_forest_onboarding";
+    private static final String ONBOARDING_COMPLETE = "complete";
     private static final String[] SPECIES_NAMES = {"橡树", "松树", "椰子树"};
     private static final String[] SPECIES_DESCRIPTIONS = {
             "枝叶圆润，像一把温暖的绿伞",
@@ -74,6 +89,7 @@ public final class MainActivity extends Activity {
     private Habit activeHabit;
     private String evaluatedDate = "";
     private SharedPreferences developerPreferences;
+    private SharedPreferences onboardingPreferences;
     private boolean developerMode;
     private int developerVersionTaps;
     private Page plantReturnPage = Page.DETAIL;
@@ -95,6 +111,9 @@ public final class MainActivity extends Activity {
     private Page swipeTargetPage;
     private int swipePageDirection;
     private VelocityTracker swipeVelocityTracker;
+    private boolean wateringAnimationRunning;
+    private View undoWaterBar;
+    private int undoWaterGeneration;
 
     private enum Page { TODAY, FOREST, HISTORY, CREATE, DETAIL, EDIT, PLANT, SETTINGS, DEVELOPER_SETUP }
 
@@ -107,11 +126,22 @@ public final class MainActivity extends Activity {
         window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
         setupPersistentRoot();
         developerPreferences = getSharedPreferences(DEVELOPER_SETTINGS, MODE_PRIVATE);
+        onboardingPreferences = getSharedPreferences(ONBOARDING_SETTINGS, MODE_PRIVATE);
         developerMode = isDebuggable() && developerPreferences.getBoolean(DEVELOPER_ENABLED, false);
         store = new HabitStore(this, developerMode ? HabitStore.DEVELOPER_PREFS : HabitStore.NORMAL_PREFS);
         habits.addAll(store.load());
+        if (!developerMode && !habits.isEmpty()
+                && !onboardingPreferences.getBoolean(ONBOARDING_COMPLETE, false)) {
+            // Existing installations should not be interrupted by a first-use guide after upgrading.
+            onboardingPreferences.edit().putBoolean(ONBOARDING_COMPLETE, true).apply();
+        }
         evaluateCompletedDays();
+        openHabitFromReminder(getIntent());
         render();
+        if (!developerMode && habits.isEmpty()
+                && !onboardingPreferences.getBoolean(ONBOARDING_COMPLETE, false)) {
+            screenHost.post(() -> showOnboarding(true));
+        }
     }
 
     @Override
@@ -123,11 +153,38 @@ public final class MainActivity extends Activity {
         }
     }
 
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (openHabitFromReminder(intent)) render();
+    }
+
+    private boolean openHabitFromReminder(Intent intent) {
+        if (intent == null || developerMode) return false;
+        String habitId = intent.getStringExtra(ReminderScheduler.EXTRA_HABIT_ID);
+        if (habitId == null || habitId.isEmpty()) return false;
+        intent.removeExtra(ReminderScheduler.EXTRA_HABIT_ID);
+        for (Habit habit : habits) {
+            if (habit.id.equals(habitId)) {
+                activeHabit = habit;
+                page = Page.DETAIL;
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void evaluateCompletedDays() {
         for (Habit habit : habits) habit.evaluate(dateFor(habit));
         // Saving here also upgrades legacy 0.2 data to the garden schema on first launch.
-        store.save(habits);
+        persistHabits();
         evaluatedDate = evaluationMarker();
+    }
+
+    private void persistHabits() {
+        store.save(habits);
+        if (!developerMode) ReminderScheduler.scheduleAll(this, habits);
     }
 
     private String evaluationMarker() {
@@ -226,8 +283,8 @@ public final class MainActivity extends Activity {
     }
 
     private Page adjacentMainPage(boolean swipeLeft) {
-        Page[] pages = {Page.TODAY, Page.FOREST, Page.HISTORY};
-        int current = page == Page.FOREST ? 1 : page == Page.HISTORY ? 2 : 0;
+        Page[] pages = {Page.TODAY, Page.FOREST, Page.HISTORY, Page.SETTINGS};
+        int current = page == Page.FOREST ? 1 : page == Page.HISTORY ? 2 : page == Page.SETTINGS ? 3 : 0;
         int next = current + (swipeLeft ? 1 : -1);
         return next < 0 || next >= pages.length ? null : pages[next];
     }
@@ -346,12 +403,13 @@ public final class MainActivity extends Activity {
     }
 
     private boolean isMainPage(Page value) {
-        return value == Page.TODAY || value == Page.FOREST || value == Page.HISTORY;
+        return value == Page.TODAY || value == Page.FOREST || value == Page.HISTORY || value == Page.SETTINGS;
     }
 
     private View buildMainPage(Page value) {
         if (value == Page.FOREST) return buildForestPage();
         if (value == Page.HISTORY) return buildHistoryPage();
+        if (value == Page.SETTINGS) return buildSettingsPage();
         return buildTodayPage();
     }
 
@@ -373,11 +431,7 @@ public final class MainActivity extends Activity {
     private void transitionMainContent(View next, Page from, Page to) {
         View old = currentMainContent;
         if (old != null) saveScrollPosition(from, old);
-        for (int i = mainContentHost.getChildCount() - 1; i >= 0; i--) {
-            View child = mainContentHost.getChildAt(i);
-            child.animate().cancel();
-            if (child != old) mainContentHost.removeViewAt(i);
-        }
+        cancelAndRemoveChildrenExcept(mainContentHost, old);
         mainContentHost.addView(next, new FrameLayout.LayoutParams(-1, -1));
         currentMainContent = next;
         AnimatorListenerAdapter cleanup = new AnimatorListenerAdapter() {
@@ -400,11 +454,7 @@ public final class MainActivity extends Activity {
         int generation = ++transitionGeneration;
         View old = currentScreen;
         if (old != null) saveScrollPosition(from, old);
-        for (int i = screenHost.getChildCount() - 1; i >= 0; i--) {
-            View child = screenHost.getChildAt(i);
-            child.animate().cancel();
-            if (child != old) screenHost.removeViewAt(i);
-        }
+        cancelAndRemoveChildrenExcept(screenHost, old);
         next.setAlpha(1f);
         next.setTranslationX(0f);
         next.setTranslationY(0f);
@@ -476,9 +526,18 @@ public final class MainActivity extends Activity {
         };
     }
 
+    private void cancelAndRemoveChildrenExcept(ViewGroup parent, View keep) {
+        List<View> snapshot = new ArrayList<>();
+        for (int i = 0; i < parent.getChildCount(); i++) snapshot.add(parent.getChildAt(i));
+        for (View child : snapshot) {
+            child.animate().cancel();
+            if (child != keep && child.getParent() == parent) parent.removeView(child);
+        }
+    }
+
     private int pageDepth(Page value) {
         if (value == Page.EDIT || value == Page.PLANT || value == Page.DEVELOPER_SETUP) return 2;
-        if (value == Page.CREATE || value == Page.DETAIL || value == Page.SETTINGS) return 1;
+        if (value == Page.CREATE || value == Page.DETAIL) return 1;
         return 0;
     }
 
@@ -555,6 +614,7 @@ public final class MainActivity extends Activity {
         nav.addView(navButton("●\n今天", Page.TODAY, selected), weighted());
         nav.addView(navButton("🌳\n森林", Page.FOREST, selected), weighted());
         nav.addView(navButton("▦\n足迹", Page.HISTORY, selected), weighted());
+        nav.addView(navButton("⚙\n设置", Page.SETTINGS, selected), weighted());
         return nav;
     }
 
@@ -583,7 +643,7 @@ public final class MainActivity extends Activity {
         } else {
             for (Habit habit : habits) add(content, compactHabitCard(habit), -1, -2, 0, 12, 0, 0);
         }
-        Button create = primaryButton(habits.size() >= MAX_HABITS ? "已经种满 3 棵树" : "＋  种下一棵新树");
+        Button create = primaryButton(habits.size() >= MAX_HABITS ? "已经种满 5 棵树" : "＋  种下一棵新树");
         create.setEnabled(habits.size() < MAX_HABITS);
         create.setAlpha(habits.size() < MAX_HABITS ? 1f : .45f);
         create.setOnClickListener(v -> go(Page.CREATE));
@@ -600,10 +660,6 @@ public final class MainActivity extends Activity {
         copy.addView(text(LocalDate.now().getMonthValue() + "月" + LocalDate.now().getDayOfMonth() + "日 · " + weekday, 12, GREEN, true));
         add(copy, text("今天也来照顾它们", 27, TEXT, true), -1, -2, 0, 5, 0, 0);
         row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
-        Button settings = iconButton("⚙");
-        settings.setContentDescription("设置");
-        settings.setOnClickListener(v -> go(Page.SETTINGS));
-        row.addView(settings, new LinearLayout.LayoutParams(dp(44), dp(44)));
         return row;
     }
 
@@ -612,16 +668,25 @@ public final class MainActivity extends Activity {
         card.setPadding(dp(18), dp(17), dp(18), dp(17));
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        long active = habits.stream().filter(Habit::hasActiveTree).count();
-        long watered = habits.stream().filter(h -> h.hasActiveTree() && h.wateredOn(dateFor(h))).count();
-        top.addView(text(watered + " / " + active, 28, Color.WHITE, true), new LinearLayout.LayoutParams(0, -2, 1));
-        String state = habits.isEmpty() ? "等待播种" : active == 0 ? "等待新树" : watered == active ? "当前周期完成" : "继续加油";
-        top.addView(chip(state, Color.rgb(218, 237, 222), GREEN));
+        long active = habits.stream().filter(h -> h.hasActiveTree() && !h.isPaused(dateFor(h))).count();
+        long watered = habits.stream().filter(h -> h.hasActiveTree() && !h.isPaused(dateFor(h)) && h.wateredOn(dateFor(h))).count();
+        long paused = habits.stream().filter(h -> h.isPaused(dateFor(h))).count();
+        TextView count = text(watered + " / " + active, 28, Color.WHITE, true);
+        count.setTag("today_summary_count");
+        top.addView(count, new LinearLayout.LayoutParams(0, -2, 1));
+        String state = habits.isEmpty() ? "等待播种" : active == 0 && paused > 0 ? "都在休息"
+                : active == 0 ? "等待新树" : watered == active ? "当前周期完成" : "继续加油";
+        TextView stateChip = chip(state, Color.rgb(218, 237, 222), GREEN);
+        stateChip.setTag("today_summary_state");
+        top.addView(stateChip);
         card.addView(top);
         String detail = habits.isEmpty() ? "从一件小事开始"
+                : active == 0 && paused > 0 ? "休息期间不会累计漏浇"
                 : active == 0 ? "花园里没有正在培养的树"
                 : "当前周期已经照顾了 " + watered + " 棵树";
-        add(card, text(detail, 13, Color.rgb(219, 232, 222), false), -1, -2, 0, 8, 0, 0);
+        TextView detailText = text(detail, 13, Color.rgb(219, 232, 222), false);
+        detailText.setTag("today_summary_detail");
+        add(card, detailText, -1, -2, 0, 8, 0, 0);
         return card;
     }
 
@@ -633,6 +698,7 @@ public final class MainActivity extends Activity {
         card.setOnClickListener(v -> openHabit(habit));
         Habit.Health health = healthOf(habit);
         TreeView tree = new TreeView(this, habit.displaySpecies(), habit.stage(), health);
+        tree.setTag("habit_tree_" + habit.id);
         card.addView(tree, new LinearLayout.LayoutParams(dp(105), dp(125)));
         LinearLayout info = new LinearLayout(this);
         info.setOrientation(LinearLayout.VERTICAL);
@@ -641,39 +707,386 @@ public final class MainActivity extends Activity {
         String progress = habit.hasActiveTree()
                 ? scheduleLabel(habit) + " · " + Habit.STAGE_NAMES[habit.stage()] + " · " + habit.currentTreeWaterCount() + " / 30 周期"
                 : "花园已保留 " + habit.gardenTrees().size() + " 棵树";
-        add(info, text(progress, 12, MUTED, false), -1, -2, 0, 4, 0, 7);
+        TextView progressText = text(progress, 12, MUTED, false);
+        progressText.setTag("habit_compact_progress_" + habit.id);
+        add(info, progressText, -1, -2, 0, 4, 0, 7);
         int[] colors = healthColors(health);
-        info.addView(chip(health.label, colors[0], colors[1]), new LinearLayout.LayoutParams(-2, -2));
+        TextView healthChip = chip(health.label, colors[0], colors[1]);
+        healthChip.setTag("habit_health_" + habit.id);
+        info.addView(healthChip, new LinearLayout.LayoutParams(-2, -2));
         boolean awaitingPlant = !habit.hasActiveTree();
+        boolean paused = habit.isPaused(dateFor(habit));
         boolean wateredToday = habit.wateredOn(dateFor(habit));
-        String waterLabel = awaitingPlant ? "再种一棵" : wateredToday ? "本周期已完成 ✓"
+        String waterLabel = awaitingPlant ? "再种一棵" : paused ? "休息至 " + shortDate(habit.pausedUntilDate())
+                : wateredToday ? "本周期已完成 ✓"
                 : "浇水  " + habit.periodProgress(dateFor(habit)) + " / " + habit.targetCount;
         Button water = secondaryButton(waterLabel);
-        water.setEnabled(awaitingPlant || !wateredToday);
-        water.setAlpha(!awaitingPlant && wateredToday ? .55f : 1f);
+        water.setTag("habit_water_" + habit.id);
+        water.setEnabled(awaitingPlant || (!paused && !wateredToday));
+        water.setAlpha(!awaitingPlant && (paused || wateredToday) ? .55f : 1f);
         water.setOnClickListener(v -> {
-            if (habit.hasActiveTree()) waterHabit(habit); else openPlantPicker(habit);
+            if (habit.hasActiveTree()) waterHabit(habit, water); else openPlantPicker(habit);
         });
         add(info, water, -1, dp(42), 0, 10, 0, 0);
         card.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
         return card;
     }
 
-    private void waterHabit(Habit habit) {
-        if (!habit.water(dateFor(habit))) return;
-        store.save(habits);
-        Habit.Health health = healthOf(habit);
-        String message = health == Habit.Health.MATURE ? "这棵树已经长成，会永久留在花园里"
-                : health == Habit.Health.RECOVERING ? "小树正在重新发芽"
-                : habit.wateredOn(dateFor(habit)) ? "本周期目标已完成，小树获得一次成长"
-                : "本周期进度 " + habit.periodProgress(dateFor(habit)) + " / " + habit.targetCount;
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
-        render();
+    private void waterHabit(Habit habit, Button source) {
+        if (wateringAnimationRunning) return;
+        GardenTree cycle = habit.activeTree();
+        if (cycle == null) return;
+        LocalDate date = dateFor(habit);
+        int beforeStage = cycle.stage();
+        wateringAnimationRunning = true;
+        source.setEnabled(false);
+        source.animate().scaleX(.94f).scaleY(.94f).setDuration(80)
+                .setInterpolator(new PathInterpolator(.20f, 0f, 0f, 1f))
+                .withEndAction(() -> source.animate().scaleX(1f).scaleY(1f).setDuration(150)
+                        .setInterpolator(new OvershootInterpolator(.7f)).start()).start();
+
+        source.postDelayed(() -> {
+            if (!habit.water(date)) {
+                wateringAnimationRunning = false;
+                source.setEnabled(true);
+                return;
+            }
+            persistHabits();
+            int afterProgress = cycle.actionsInPeriod(date, habit.periodDays);
+            int afterStage = cycle.stage();
+            boolean cycleCompleted = afterProgress >= habit.targetCount;
+            boolean stageChanged = afterStage > beforeStage;
+            TreeView visibleTree = screenHost.findViewWithTag("habit_tree_" + habit.id);
+
+            triggerWaterHaptic();
+            if (visibleTree != null) {
+                animateWaterDrop(visibleTree);
+                if (cycleCompleted) animateGrowthParticles(visibleTree);
+                if (stageChanged) {
+                    animateStageChange(visibleTree, habit.displaySpecies(), afterStage, cycle.health(date, habit.periodDays, habit.targetCount));
+                } else {
+                    animateTreeBounce(visibleTree);
+                }
+            }
+
+            long finishDelay = stageChanged ? 830L : cycleCompleted ? 610L : 500L;
+            source.postDelayed(() -> {
+                wateringAnimationRunning = false;
+                refreshHabitViewsInPlace(habit, cycle, date);
+                showUndoWaterBar(habit, date);
+                Object sourceTag = source.getTag();
+                if (source.getParent() != null
+                        && !(sourceTag instanceof String && ((String) sourceTag).startsWith("habit_water_"))) {
+                    source.setEnabled(habit.hasActiveTree());
+                }
+            }, finishDelay);
+        }, 90L);
+    }
+
+    private void refreshHabitViewsInPlace(Habit habit, GardenTree cycle, LocalDate date) {
+        Habit.Health health = cycle.health(date, habit.periodDays, habit.targetCount);
+        TreeView tree = screenHost.findViewWithTag("habit_tree_" + habit.id);
+        if (tree != null) tree.setTree(cycle.species, cycle.stage(), health);
+
+        Button water = screenHost.findViewWithTag("habit_water_" + habit.id);
+        if (water != null) {
+            boolean awaitingPlant = !habit.hasActiveTree();
+            boolean paused = habit.isPaused(date);
+            boolean completed = cycle.completedPeriod(date, habit.periodDays, habit.targetCount);
+            String label;
+            if (awaitingPlant) {
+                label = page == Page.DETAIL ? "＋  再种一棵" : "再种一棵";
+            } else if (paused) {
+                label = "休息至 " + shortDate(habit.pausedUntilDate());
+            } else if (completed) {
+                label = page == Page.DETAIL ? "本周期已经完成 ✓" : "本周期已完成 ✓";
+            } else {
+                String progress = cycle.actionsInPeriod(date, habit.periodDays) + " / " + habit.targetCount;
+                label = page == Page.DETAIL ? "给小树浇水  " + progress : "浇水  " + progress;
+            }
+            water.setText(label);
+            water.setEnabled(awaitingPlant || (!paused && !completed));
+            water.setAlpha(!awaitingPlant && (paused || completed) ? .55f : 1f);
+            water.setScaleX(1f);
+            water.setScaleY(1f);
+        }
+
+        TextView compactProgress = screenHost.findViewWithTag("habit_compact_progress_" + habit.id);
+        if (compactProgress != null) compactProgress.setText(compactProgressLabel(habit));
+
+        TextView healthChip = screenHost.findViewWithTag("habit_health_" + habit.id);
+        if (healthChip != null) {
+            int[] colors = healthColors(health);
+            healthChip.setText(health.label);
+            healthChip.setTextColor(colors[1]);
+            healthChip.setBackground(rounded(colors[0], 99));
+        }
+
+        TextView stageLabel = screenHost.findViewWithTag("habit_stage_" + habit.id);
+        if (stageLabel != null) {
+            stageLabel.setText("第 " + (cycle.stage() + 1) + " 阶段 · " + Habit.STAGE_NAMES[cycle.stage()]);
+        }
+
+        TextView detailProgress = screenHost.findViewWithTag("habit_detail_progress_" + habit.id);
+        if (detailProgress != null) detailProgress.setText(detailProgressLabel(habit, cycle, date));
+
+        View progress = screenHost.findViewWithTag("habit_stage_progress_" + habit.id);
+        if (progress instanceof FrameLayout) updateProgressBar((FrameLayout) progress, habit);
+
+        updateCycleProgressInPlace(habit, cycle, date);
+
+        View records = screenHost.findViewWithTag("habit_records_" + habit.id);
+        if (records instanceof LinearLayout) populateWateringRecords((LinearLayout) records, habit);
+
+        TextView developerState = screenHost.findViewWithTag("developer_state_" + habit.id);
+        if (developerState != null) developerState.setText(developerStateLabel(habit));
+        TextView developerDate = screenHost.findViewWithTag("developer_date_" + habit.id);
+        if (developerDate != null) developerDate.setText("模拟日期 " + dateFor(habit));
+
+        updateTodaySummaryInPlace();
+    }
+
+    private void showUndoWaterBar(Habit habit, LocalDate date) {
+        if (!habit.canUndoLatestAction(date)) return;
+        removeUndoWaterBar();
+        int generation = ++undoWaterGeneration;
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(16), 0, dp(8), 0);
+        bar.setBackground(rounded(Color.rgb(47, 68, 55), 16));
+        bar.setElevation(dp(10));
+        bar.addView(text("已完成一次浇水", 13, Color.WHITE, true), new LinearLayout.LayoutParams(0, -2, 1));
+        Button undo = new Button(this);
+        undo.setText("撤销");
+        undo.setTextSize(13);
+        undo.setTextColor(Color.rgb(205, 236, 211));
+        undo.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        undo.setAllCaps(false);
+        undo.setStateListAnimator(null);
+        undo.setBackgroundColor(Color.TRANSPARENT);
+        undo.setOnClickListener(v -> {
+            if (habit.undoLatestAction(date)) {
+                persistHabits();
+                removeUndoWaterBar();
+                render();
+                Toast.makeText(this, "已撤销本周期最近一次浇水", Toast.LENGTH_SHORT).show();
+            }
+        });
+        bar.addView(undo, new LinearLayout.LayoutParams(dp(72), dp(46)));
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-1, dp(54), Gravity.BOTTOM);
+        params.setMargins(dp(16), 0, dp(16), dp(isMainPage(page) ? 86 : 18));
+        screenHost.addView(bar, params);
+        undoWaterBar = bar;
+        bar.postDelayed(() -> {
+            if (generation == undoWaterGeneration) removeUndoWaterBar();
+        }, 5000L);
+    }
+
+    private void removeUndoWaterBar() {
+        undoWaterGeneration += 1;
+        if (undoWaterBar != null && undoWaterBar.getParent() == screenHost) {
+            screenHost.removeView(undoWaterBar);
+        }
+        undoWaterBar = null;
+    }
+
+    private String shortDate(LocalDate date) {
+        return date == null ? "未设置" : date.format(DateTimeFormatter.ofPattern("M月d日", Locale.CHINA));
+    }
+
+    private String compactProgressLabel(Habit habit) {
+        if (habit.isPaused(dateFor(habit))) {
+            return "暂停至 " + shortDate(habit.pausedUntilDate()) + " · 恢复后开启新周期";
+        }
+        return habit.hasActiveTree()
+                ? scheduleLabel(habit) + " · " + Habit.STAGE_NAMES[habit.stage()] + " · "
+                + habit.currentTreeWaterCount() + " / 30 周期"
+                : "花园已保留 " + habit.gardenTrees().size() + " 棵树";
+    }
+
+    private String detailProgressLabel(Habit habit, GardenTree cycle, LocalDate date) {
+        if (!habit.hasActiveTree()) {
+            return cycle.status == GardenTree.Status.MATURE
+                    ? "这棵树已长成，等待你主动种下一棵"
+                    : "这棵树已永久枯萎，但会留在花园里";
+        }
+        if (habit.isPaused(date)) {
+            return "暂停至 " + formatTreeDate(habit.pausedUntil) + "（含当天）· 恢复后开启新周期";
+        }
+        return "再完成 " + (habit.nextStageTarget() - habit.currentTreeWaterCount())
+                + " 个周期进入下一阶段 · 总成长 " + habit.currentTreeWaterCount() + " / 30"
+                + (habit.currentMisses() > 0
+                ? " · 本阶段已错过 " + habit.currentMisses() + " / " + habit.currentMissLimit() + " 个周期"
+                : "");
+    }
+
+    private void updateCycleProgressInPlace(Habit habit, GardenTree cycle, LocalDate date) {
+        int current = cycle.actionsInPeriod(date, habit.periodDays);
+        boolean completed = current >= habit.targetCount;
+        boolean warning = isPeriodDeadlineNear(habit, date) && !completed;
+        View ring = screenHost.findViewWithTag("habit_cycle_ring_" + habit.id);
+        if (ring instanceof CycleProgressView) {
+            ((CycleProgressView) ring).setProgress(current, habit.targetCount, warning, true);
+        }
+        TextView title = screenHost.findViewWithTag("habit_cycle_title_" + habit.id);
+        if (title != null) {
+            title.setText(completed ? "本周期已完成 ✓" : "本周期：" + current + " / " + habit.targetCount + " 次");
+            title.setTextColor(completed ? GREEN : TEXT);
+        }
+        TextView gap = screenHost.findViewWithTag("habit_cycle_gap_" + habit.id);
+        if (gap != null) {
+            gap.setText(completed ? "目标已达成，小树获得一次成长" : "还差 " + (habit.targetCount - current) + " 次完成");
+        }
+        TextView remaining = screenHost.findViewWithTag("habit_cycle_remaining_" + habit.id);
+        if (remaining != null) styleCycleRemaining(remaining, habit, date, completed, warning);
+        TextView dates = screenHost.findViewWithTag("habit_cycle_dates_" + habit.id);
+        if (dates != null) dates.setText(periodDateRange(habit, date));
+    }
+
+    private void updateTodaySummaryInPlace() {
+        TextView count = screenHost.findViewWithTag("today_summary_count");
+        TextView state = screenHost.findViewWithTag("today_summary_state");
+        TextView detail = screenHost.findViewWithTag("today_summary_detail");
+        if (count == null && state == null && detail == null) return;
+        long active = habits.stream().filter(h -> h.hasActiveTree() && !h.isPaused(dateFor(h))).count();
+        long watered = habits.stream().filter(h -> h.hasActiveTree() && !h.isPaused(dateFor(h)) && h.wateredOn(dateFor(h))).count();
+        long paused = habits.stream().filter(h -> h.isPaused(dateFor(h))).count();
+        if (count != null) count.setText(watered + " / " + active);
+        if (state != null) {
+            state.setText(habits.isEmpty() ? "等待播种" : active == 0 && paused > 0 ? "都在休息" : active == 0 ? "等待新树"
+                    : watered == active ? "当前周期完成" : "继续加油");
+        }
+        if (detail != null) {
+            detail.setText(habits.isEmpty() ? "从一件小事开始"
+                    : active == 0 && paused > 0 ? "休息期间不会累计漏浇"
+                    : active == 0 ? "花园里没有正在培养的树"
+                    : "当前周期已经照顾了 " + watered + " 棵树");
+        }
+    }
+
+    private void populateWateringRecords(LinearLayout records, Habit habit) {
+        records.removeAllViews();
+        if (habit.wateringDates.isEmpty()) {
+            records.addView(infoRow("○", "暂无记录", "完成第一次浇水后会显示日期。"));
+            return;
+        }
+        List<String> dates = new ArrayList<>(habit.wateringDates);
+        dates.sort(Comparator.reverseOrder());
+        for (int i = 0; i < Math.min(7, dates.size()); i++) {
+            try {
+                LocalDate date = LocalDate.parse(dates.get(i));
+                add(records, infoRow("✓", friendlyDate(date), "完成一次浇水"), -1, -2, 0, 7, 0, 0);
+            } catch (Exception ignored) { }
+        }
+    }
+
+    private String developerStateLabel(Habit habit) {
+        GardenTree active = habit.activeTree();
+        if (active == null) return "当前没有培养中的树";
+        return "当前：" + Habit.STAGE_NAMES[active.stage()]
+                + "  ·  打卡 " + active.waterCount + " / 30"
+                + "  ·  周期 " + habit.periodProgress(dateFor(habit)) + " / " + habit.targetCount
+                + "  ·  漏浇 " + active.missedInStage + " / " + active.missLimit();
+    }
+
+    private void animateWaterDrop(TreeView tree) {
+        int[] treeLocation = new int[2];
+        int[] hostLocation = new int[2];
+        tree.getLocationOnScreen(treeLocation);
+        screenHost.getLocationOnScreen(hostLocation);
+        TextView drop = text("💧", 27, Color.rgb(56, 139, 201), false);
+        drop.setGravity(Gravity.CENTER);
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(dp(48), dp(48));
+        params.leftMargin = treeLocation[0] - hostLocation[0] + (int) (tree.getWidth() * .60f) - dp(24);
+        params.topMargin = treeLocation[1] - hostLocation[1] - dp(18);
+        screenHost.addView(drop, params);
+        drop.setAlpha(0f);
+        drop.setScaleX(.72f);
+        drop.setScaleY(.72f);
+        drop.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                .translationY(tree.getHeight() * .62f)
+                .setDuration(350)
+                .setInterpolator(new PathInterpolator(.25f, 0f, .35f, 1f))
+                .setListener(new AnimatorListenerAdapter() {
+                    @Override public void onAnimationEnd(Animator animation) {
+                        if (drop.getParent() == screenHost) screenHost.removeView(drop);
+                    }
+                }).start();
+    }
+
+    private void animateTreeBounce(TreeView tree) {
+        tree.setPivotX(tree.getWidth() / 2f);
+        tree.setPivotY(tree.getHeight() * .82f);
+        tree.postDelayed(() -> tree.animate().scaleX(1.045f).scaleY(.975f).rotation(1.4f)
+                .setDuration(120).setInterpolator(new PathInterpolator(.20f, 0f, 0f, 1f))
+                .withEndAction(() -> tree.animate().scaleX(1f).scaleY(1f).rotation(0f)
+                        .setDuration(210).setInterpolator(new OvershootInterpolator(1.1f)).start())
+                .start(), 190L);
+    }
+
+    private void animateGrowthParticles(TreeView tree) {
+        int[] treeLocation = new int[2];
+        int[] hostLocation = new int[2];
+        tree.getLocationOnScreen(treeLocation);
+        screenHost.getLocationOnScreen(hostLocation);
+        int centerX = treeLocation[0] - hostLocation[0] + tree.getWidth() / 2;
+        int centerY = treeLocation[1] - hostLocation[1] + (int) (tree.getHeight() * .42f);
+        int[] colors = {GREEN, Color.rgb(112, 166, 84), Color.rgb(176, 199, 92)};
+        for (int i = 0; i < 9; i++) {
+            View particle = new View(this);
+            int size = dp(6 + i % 3);
+            particle.setBackground(rounded(colors[i % colors.length], 99));
+            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(size, size);
+            params.leftMargin = centerX - size / 2;
+            params.topMargin = centerY - size / 2;
+            screenHost.addView(particle, params);
+            double angle = Math.toRadians(205 + i * 17);
+            float distance = dp(38 + (i % 4) * 9);
+            float dx = (float) Math.cos(angle) * distance;
+            float dy = (float) Math.sin(angle) * distance - dp(22);
+            particle.setScaleX(.35f);
+            particle.setScaleY(.35f);
+            particle.animate().translationX(dx).translationY(dy).alpha(0f).scaleX(1.15f).scaleY(1.15f)
+                    .setStartDelay(220L + i * 18L).setDuration(480)
+                    .setInterpolator(new PathInterpolator(.20f, 0f, 0f, 1f))
+                    .setListener(new AnimatorListenerAdapter() {
+                        @Override public void onAnimationEnd(Animator animation) {
+                            if (particle.getParent() == screenHost) screenHost.removeView(particle);
+                        }
+                    }).start();
+        }
+    }
+
+    private void animateStageChange(TreeView tree, int species, int stage, Habit.Health health) {
+        tree.setPivotX(tree.getWidth() / 2f);
+        tree.setPivotY(tree.getHeight() * .82f);
+        tree.postDelayed(() -> tree.animate().scaleX(1.035f).scaleY(.98f)
+                .setDuration(110).setInterpolator(new PathInterpolator(.20f, 0f, 0f, 1f))
+                .withEndAction(() -> tree.animate().alpha(0f).scaleX(.96f).scaleY(.96f)
+                        .setDuration(200).setInterpolator(new PathInterpolator(.40f, 0f, 1f, 1f))
+                        .withEndAction(() -> {
+                            tree.setTree(species, stage, health);
+                            tree.setAlpha(0f);
+                            tree.setScaleX(.93f);
+                            tree.setScaleY(.93f);
+                            tree.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                                    .setDuration(360).setInterpolator(new OvershootInterpolator(.65f)).start();
+                        }).start()).start(), 150L);
+    }
+
+    private void triggerWaterHaptic() {
+        Vibrator vibrator = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+        if (vibrator == null || !vibrator.hasVibrator()) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            vibrator.vibrate(VibrationEffect.createOneShot(18, 42));
+        } else {
+            vibrator.vibrate(18);
+        }
     }
 
     private void plantTree(Habit habit, int species) {
         if (!habit.plantNewTree(species, dateFor(habit))) return;
-        store.save(habits);
+        persistHabits();
         Toast.makeText(this, "一棵新的" + SPECIES_NAMES[species] + "已经种下", Toast.LENGTH_SHORT).show();
         go(plantReturnPage);
     }
@@ -719,15 +1132,7 @@ public final class MainActivity extends Activity {
         header.addView(chip("成年 " + habit.matureTreeCount() + "  ·  枯萎 " + habit.witheredTreeCount(), SURFACE, GREEN));
         garden.addView(header);
 
-        HorizontalScrollView scroll = new HorizontalScrollView(this);
-        scroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout strip = new LinearLayout(this);
-        strip.setGravity(Gravity.BOTTOM);
-        for (GardenTree tree : habit.gardenTrees()) {
-            strip.addView(gardenTreeSlot(habit, tree), new LinearLayout.LayoutParams(dp(126), dp(178)));
-        }
-        scroll.addView(strip, new HorizontalScrollView.LayoutParams(-2, -2));
-        add(garden, scroll, -1, dp(184), 0, 10, 0, 0);
+        add(garden, gardenCanvas(habit), -1, dp(310), 0, 10, 0, 0);
 
         if (!habit.hasActiveTree()) {
             Button plant = secondaryButton("＋  再种一棵");
@@ -737,19 +1142,139 @@ public final class MainActivity extends Activity {
         return garden;
     }
 
-    private View gardenTreeSlot(Habit habit, GardenTree tree) {
+    private View gardenCanvas(Habit habit) {
+        List<GardenTree> trees = habit.gardenTrees();
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);
+        scroll.setFillViewport(true);
+        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        int canvasWidth = Math.max(dp(320), dp(178 + Math.max(0, trees.size() - 1) * 92));
+        GardenCanvasView canvas = new GardenCanvasView(this);
+        scroll.addView(canvas, new HorizontalScrollView.LayoutParams(canvasWidth, dp(310)));
+
+        // Back-row trees are added first so the younger front row naturally overlaps them.
+        for (int i = 0; i < trees.size(); i++) {
+            GardenTree tree = trees.get(i);
+            if (belongsInBackRow(tree)) addTreeToGardenCanvas(canvas, habit, tree, i, true);
+        }
+        for (int i = 0; i < trees.size(); i++) {
+            GardenTree tree = trees.get(i);
+            if (!belongsInBackRow(tree)) addTreeToGardenCanvas(canvas, habit, tree, i, false);
+        }
+        return scroll;
+    }
+
+    private boolean belongsInBackRow(GardenTree tree) {
+        return tree.status == GardenTree.Status.MATURE || tree.stage() >= 3;
+    }
+
+    private void addTreeToGardenCanvas(GardenCanvasView canvas, Habit habit, GardenTree tree,
+                                       int plantedOrder, boolean backRow) {
+        View slot = gardenTreeSlot(habit, tree, backRow);
+        int width = dp(backRow ? 140 : 116);
+        int height = dp(backRow ? 190 : 142);
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(width, height);
+        params.leftMargin = dp(14 + plantedOrder * 92);
+        params.topMargin = dp(backRow
+                ? 3 + (plantedOrder % 2) * 7
+                : 148 + (plantedOrder % 2) * 8 - Math.min(2, tree.stage()) * 4);
+        canvas.addView(slot, params);
+    }
+
+    private View gardenTreeSlot(Habit habit, GardenTree tree, boolean backRow) {
         LinearLayout slot = new LinearLayout(this);
         slot.setOrientation(LinearLayout.VERTICAL);
         slot.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM);
-        TreeView treeView = new TreeView(this, tree.species, tree.stage(), tree.health(dateFor(habit)));
-        slot.addView(treeView, new LinearLayout.LayoutParams(dp(118), dp(142)));
-        String label = tree.status == GardenTree.Status.ACTIVE
+        boolean paused = tree == habit.activeTree() && habit.isPaused(dateFor(habit));
+        TreeView treeView = new TreeView(this, tree.species, tree.stage(),
+                paused ? Habit.Health.PAUSED : tree.health(dateFor(habit)));
+        int treeHeight = tree.status == GardenTree.Status.MATURE
+                ? 162 : backRow ? 126 + Math.min(5, tree.stage()) * 7 : 74 + Math.min(3, tree.stage()) * 10;
+        slot.addView(treeView, new LinearLayout.LayoutParams(-1, dp(treeHeight)));
+        String label = paused ? "休息中" : tree.status == GardenTree.Status.ACTIVE
                 ? "培养中 · " + Habit.STAGE_NAMES[tree.stage()]
                 : tree.status == GardenTree.Status.MATURE ? "已长成" : "已枯萎";
         TextView caption = text(label, 11, tree.status == GardenTree.Status.WITHERED ? DANGER : TEXT, true);
         caption.setGravity(Gravity.CENTER);
-        slot.addView(caption, new LinearLayout.LayoutParams(-1, dp(28)));
+        caption.setPadding(dp(7), dp(3), dp(7), dp(3));
+        caption.setBackground(rounded(Color.argb(218, 255, 255, 255), 99));
+        slot.addView(caption, new LinearLayout.LayoutParams(-2, dp(26)));
+        slot.setContentDescription(SPECIES_NAMES[tree.species] + "，" + label + "，点击查看详情");
+        slot.setOnClickListener(v -> showGardenTreeDetails(habit, tree));
         return slot;
+    }
+
+    private void showGardenTreeDetails(Habit habit, GardenTree tree) {
+        Dialog dialog = new Dialog(this);
+        dialog.setCancelable(true);
+        dialog.setCanceledOnTouchOutside(true);
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(22), dp(18), dp(22), dp(20));
+        panel.setBackground(rounded(SURFACE, 22));
+
+        boolean paused = tree == habit.activeTree() && habit.isPaused(dateFor(habit));
+        TreeView preview = new TreeView(this, tree.species, tree.stage(),
+                paused ? Habit.Health.PAUSED : tree.health(dateFor(habit)));
+        panel.addView(preview, new LinearLayout.LayoutParams(-1, dp(155)));
+        TextView title = text(SPECIES_NAMES[tree.species], 21, TEXT, true);
+        title.setGravity(Gravity.CENTER);
+        panel.addView(title);
+        String status = paused ? "休息至 " + shortDate(habit.pausedUntilDate()) : tree.status == GardenTree.Status.ACTIVE
+                ? "培养中 · " + Habit.STAGE_NAMES[tree.stage()]
+                : tree.status == GardenTree.Status.MATURE ? "已经长成" : "已经枯萎";
+        TextView statusChip = chip(status,
+                tree.status == GardenTree.Status.WITHERED ? Color.rgb(238, 226, 216) : SOFT_GREEN,
+                tree.status == GardenTree.Status.WITHERED ? DANGER : GREEN);
+        LinearLayout statusHolder = new LinearLayout(this);
+        statusHolder.setGravity(Gravity.CENTER);
+        statusHolder.addView(statusChip);
+        add(panel, statusHolder, -1, -2, 0, 8, 0, 8);
+
+        panel.addView(treeDetailRow("所属花园", habit.name));
+        panel.addView(treeDetailRow("种植日期", formatTreeDate(tree.plantedOn)));
+        if (tree.status == GardenTree.Status.MATURE) {
+            panel.addView(treeDetailRow("成年日期", formatTreeDate(tree.finishedOn)));
+        } else if (tree.status == GardenTree.Status.WITHERED) {
+            panel.addView(treeDetailRow("枯萎日期", formatTreeDate(tree.finishedOn)));
+        } else {
+            panel.addView(treeDetailRow("成长阶段", "第 " + (tree.stage() + 1) + " 阶段"));
+        }
+
+        Button close = secondaryButton("知道了");
+        close.setOnClickListener(v -> dialog.dismiss());
+        add(panel, close, -1, dp(48), 0, 18, 0, 0);
+        dialog.setContentView(panel);
+        Window dialogWindow = dialog.getWindow();
+        if (dialogWindow != null) {
+            dialogWindow.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            dialogWindow.setDimAmount(.34f);
+        }
+        dialog.show();
+        if (dialogWindow != null) {
+            int maxWidth = Math.min(dp(360), getResources().getDisplayMetrics().widthPixels - dp(44));
+            dialogWindow.setLayout(maxWidth, WindowManager.LayoutParams.WRAP_CONTENT);
+            dialogWindow.setGravity(Gravity.CENTER);
+        }
+    }
+
+    private View treeDetailRow(String label, String value) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(2), dp(8), dp(2), dp(8));
+        row.addView(text(label, 13, MUTED, false), new LinearLayout.LayoutParams(0, -2, 1));
+        row.addView(text(value, 13, TEXT, true));
+        return row;
+    }
+
+    private String formatTreeDate(String raw) {
+        try {
+            return LocalDate.parse(raw).format(DateTimeFormatter.ofPattern("yyyy年M月d日", Locale.CHINA));
+        } catch (Exception ignored) {
+            return "未记录";
+        }
     }
 
     private View buildHistoryPage() {
@@ -783,6 +1308,8 @@ public final class MainActivity extends Activity {
             return withBottomNavigation(buildTodayPage(), Page.TODAY);
         }
         Habit habit = activeHabit;
+        LocalDate detailDate = dateFor(habit);
+        boolean paused = habit.isPaused(detailDate);
         LinearLayout content = pageColumn();
         content.addView(detailHeader(habit.name));
         LinearLayout hero = card(SURFACE);
@@ -790,49 +1317,89 @@ public final class MainActivity extends Activity {
         hero.setPadding(dp(18), dp(16), dp(18), dp(20));
         Habit.Health health = healthOf(habit);
         TreeView tree = new TreeView(this, habit.displaySpecies(), habit.stage(), health);
+        tree.setTag("habit_tree_" + habit.id);
         hero.addView(tree, new LinearLayout.LayoutParams(-1, dp(265)));
         int[] colors = healthColors(health);
         LinearLayout statusRow = new LinearLayout(this);
         statusRow.setGravity(Gravity.CENTER);
-        statusRow.addView(chip(health.label, colors[0], colors[1]));
+        TextView healthChip = chip(health.label, colors[0], colors[1]);
+        healthChip.setTag("habit_health_" + habit.id);
+        statusRow.addView(healthChip);
         add(statusRow, chip(scheduleLabel(habit), SOFT_GREEN, GREEN), -2, -2, 8, 0, 0, 0);
         hero.addView(statusRow, new LinearLayout.LayoutParams(-2, -2));
-        add(hero, text("第 " + (habit.stage() + 1) + " 阶段 · " + Habit.STAGE_NAMES[habit.stage()], 20, TEXT, true), -2, -2, 0, 13, 0, 3);
+        TextView stageLabel = text("第 " + (habit.stage() + 1) + " 阶段 · " + Habit.STAGE_NAMES[habit.stage()], 20, TEXT, true);
+        stageLabel.setTag("habit_stage_" + habit.id);
+        add(hero, stageLabel, -2, -2, 0, 13, 0, 3);
         String progressLabel;
         if (!habit.hasActiveTree()) {
             progressLabel = health == Habit.Health.MATURE
                     ? "这棵树已长成，等待你主动种下一棵"
                     : "这棵树已永久枯萎，但会留在花园里";
+        } else if (paused) {
+            progressLabel = "暂停至 " + formatTreeDate(habit.pausedUntil) + "（含当天）· 恢复后开启新周期";
         } else {
             progressLabel = "再完成 " + (habit.nextStageTarget() - habit.currentTreeWaterCount())
-                    + " 个周期进入下一阶段 · 本周期 " + habit.periodProgress(dateFor(habit))
-                    + " / " + habit.targetCount + " · 漏浇 " + habit.currentMisses() + " / " + habit.currentMissLimit();
+                    + " 个周期进入下一阶段 · 总成长 " + habit.currentTreeWaterCount() + " / 30"
+                    + (habit.currentMisses() > 0
+                    ? " · 本阶段已错过 " + habit.currentMisses() + " / " + habit.currentMissLimit() + " 个周期"
+                    : "");
         }
-        hero.addView(text(progressLabel, 13, MUTED, false));
-        add(hero, progressBar(habit), -1, dp(7), 0, 13, 0, 0);
+        TextView detailProgress = text(progressLabel, 13, MUTED, false);
+        detailProgress.setTag("habit_detail_progress_" + habit.id);
+        hero.addView(detailProgress);
+        View progress = progressBar(habit);
+        progress.setTag("habit_stage_progress_" + habit.id);
+        add(hero, progress, -1, dp(7), 0, 13, 0, 0);
         add(content, hero, -1, -2, 0, 18, 0, 0);
+        if (habit.hasActiveTree() && !paused) {
+            add(content, cycleProgressCard(habit), -1, -2, 0, 14, 0, 0);
+        } else if (paused) {
+            add(content, pausedHabitCard(habit), -1, -2, 0, 14, 0, 0);
+        }
         if (developerMode) add(content, developerToolsCard(habit), -1, -2, 0, 14, 0, 0);
         boolean awaitingPlant = !habit.hasActiveTree();
-        boolean wateredToday = habit.wateredOn(dateFor(habit));
-        String detailWaterLabel = awaitingPlant ? "＋  再种一棵" : wateredToday ? "本周期已经完成 ✓"
-                : "给小树浇水  " + habit.periodProgress(dateFor(habit)) + " / " + habit.targetCount;
+        boolean wateredToday = habit.wateredOn(detailDate);
+        String detailWaterLabel = awaitingPlant ? "＋  再种一棵" : paused ? "习惯休息中"
+                : wateredToday ? "本周期已经完成 ✓"
+                : "给小树浇水  " + habit.periodProgress(detailDate) + " / " + habit.targetCount;
         Button water = primaryButton(detailWaterLabel);
-        water.setEnabled(awaitingPlant || !wateredToday);
-        water.setAlpha(!awaitingPlant && wateredToday ? .55f : 1f);
+        water.setTag("habit_water_" + habit.id);
+        water.setEnabled(awaitingPlant || (!paused && !wateredToday));
+        water.setAlpha(!awaitingPlant && (paused || wateredToday) ? .55f : 1f);
         water.setOnClickListener(v -> {
-            if (habit.hasActiveTree()) waterHabit(habit); else openPlantPicker(habit);
+            if (habit.hasActiveTree()) waterHabit(habit, water); else openPlantPicker(habit);
         });
         add(content, water, -1, dp(52), 0, 16, 0, 0);
+        if (habit.canUndoLatestAction(detailDate)) {
+            Button undoLatest = secondaryButton("撤销本周期最近一次浇水");
+            undoLatest.setOnClickListener(v -> {
+                if (!habit.undoLatestAction(detailDate)) return;
+                persistHabits();
+                Toast.makeText(this, "已撤销最近一次浇水", Toast.LENGTH_SHORT).show();
+                render();
+            });
+            add(content, undoLatest, -1, dp(46), 0, 9, 0, 0);
+        }
         add(content, text("浇水记录", 17, TEXT, true), -1, -2, 2, 24, 0, 5);
-        if (habit.wateringDates.isEmpty()) {
-            content.addView(infoRow("○", "暂无记录", "完成第一次浇水后会显示日期。"));
-        } else {
-            List<String> dates = new ArrayList<>(habit.wateringDates);
-            dates.sort(Comparator.reverseOrder());
-            for (int i = 0; i < Math.min(7, dates.size()); i++) {
-                LocalDate date = LocalDate.parse(dates.get(i));
-                add(content, infoRow("✓", friendlyDate(date), "完成一次浇水"), -1, -2, 0, 7, 0, 0);
-            }
+        LinearLayout records = new LinearLayout(this);
+        records.setOrientation(LinearLayout.VERTICAL);
+        records.setTag("habit_records_" + habit.id);
+        populateWateringRecords(records, habit);
+        content.addView(records, new LinearLayout.LayoutParams(-1, -2));
+        if (habit.hasActiveTree()) {
+            Button pause = secondaryButton(paused ? "提前恢复习惯" : "暂停习惯");
+            pause.setOnClickListener(v -> {
+                if (habit.isPaused(dateFor(habit))) {
+                    if (habit.resume(dateFor(habit))) {
+                        persistHabits();
+                        Toast.makeText(this, "习惯已恢复，并开启新的执行周期", Toast.LENGTH_SHORT).show();
+                        render();
+                    }
+                } else {
+                    showPauseHabitDialog(habit);
+                }
+            });
+            add(content, pause, -1, dp(48), 0, 20, 0, 0);
         }
         LinearLayout actions = new LinearLayout(this);
         Button edit = secondaryButton("编辑习惯");
@@ -843,6 +1410,162 @@ public final class MainActivity extends Activity {
         actions.addView(delete, weightedWithMargins(6, 0, 0, 0));
         add(content, actions, -1, dp(48), 0, 24, 0, 28);
         return scroll(content);
+    }
+
+    private View pausedHabitCard(Habit habit) {
+        LinearLayout card = card(Color.rgb(232, 239, 234));
+        card.setPadding(dp(17), dp(15), dp(17), dp(15));
+        card.addView(text("💤  习惯正在休息", 17, TEXT, true));
+        add(card, text("暂停至 " + formatTreeDate(habit.pausedUntil) + "（含当天）。暂停期间不累计漏浇，也不会发送提醒。",
+                13, MUTED, false), -1, -2, 0, 8, 0, 0);
+        add(card, text("到期或提前恢复后，将从一个全新的执行周期开始。", 12, GREEN, true), -1, -2, 0, 7, 0, 0);
+        return card;
+    }
+
+    private void showPauseHabitDialog(Habit habit) {
+        Dialog dialog = new Dialog(this);
+        dialog.setCancelable(true);
+        dialog.setCanceledOnTouchOutside(true);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(22), dp(20), dp(22), dp(20));
+        panel.setBackground(rounded(SURFACE, 22));
+        TextView title = text("暂停这个习惯", 20, TEXT, true);
+        title.setGravity(Gravity.CENTER);
+        panel.addView(title);
+        TextView message = text("选择暂停截止日期。截止当天仍处于休息状态，第二天自动恢复并开启新周期。", 13, MUTED, false);
+        message.setGravity(Gravity.CENTER);
+        add(panel, message, -1, -2, 0, 9, 0, 0);
+
+        LocalDate suggested = dateFor(habit).plusDays(7);
+        LinearLayout dateInputs = new LinearLayout(this);
+        dateInputs.setGravity(Gravity.CENTER);
+        EditText year = numberInput(suggested.getYear(), "年份");
+        year.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4)});
+        EditText month = numberInput(suggested.getMonthValue(), "月份");
+        month.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2)});
+        EditText day = numberInput(suggested.getDayOfMonth(), "日期");
+        day.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2)});
+        dateInputs.addView(year, new LinearLayout.LayoutParams(dp(82), dp(48)));
+        dateInputs.addView(text(" 年 ", 14, TEXT, true));
+        dateInputs.addView(month, new LinearLayout.LayoutParams(dp(60), dp(48)));
+        dateInputs.addView(text(" 月 ", 14, TEXT, true));
+        dateInputs.addView(day, new LinearLayout.LayoutParams(dp(60), dp(48)));
+        dateInputs.addView(text(" 日", 14, TEXT, true));
+        add(panel, dateInputs, -1, dp(48), 0, 18, 0, 0);
+        TextView error = text("请输入今天或之后的有效日期", 12, DANGER, false);
+        error.setGravity(Gravity.CENTER);
+        error.setVisibility(View.GONE);
+        add(panel, error, -1, -2, 0, 7, 0, 0);
+
+        LinearLayout actions = new LinearLayout(this);
+        Button cancel = secondaryButton("取消");
+        Button confirm = primaryButton("确认暂停");
+        cancel.setOnClickListener(v -> dialog.dismiss());
+        confirm.setOnClickListener(v -> {
+            try {
+                LocalDate until = LocalDate.of(parsePositiveInt(year), parsePositiveInt(month), parsePositiveInt(day));
+                if (!habit.pauseUntil(until, dateFor(habit))) {
+                    error.setVisibility(View.VISIBLE);
+                    return;
+                }
+                persistHabits();
+                dialog.dismiss();
+                Toast.makeText(this, "已暂停至 " + shortDate(until), Toast.LENGTH_SHORT).show();
+                render();
+            } catch (Exception invalidDate) {
+                error.setVisibility(View.VISIBLE);
+            }
+        });
+        actions.addView(cancel, weightedWithMargins(0, 0, 6, 0));
+        actions.addView(confirm, weightedWithMargins(6, 0, 0, 0));
+        add(panel, actions, -1, dp(48), 0, 18, 0, 0);
+        dialog.setContentView(panel);
+        Window dialogWindow = dialog.getWindow();
+        if (dialogWindow != null) {
+            dialogWindow.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            dialogWindow.setDimAmount(.36f);
+        }
+        dialog.show();
+        if (dialogWindow != null) {
+            int maxWidth = Math.min(dp(380), getResources().getDisplayMetrics().widthPixels - dp(30));
+            dialogWindow.setLayout(maxWidth, WindowManager.LayoutParams.WRAP_CONTENT);
+            dialogWindow.setGravity(Gravity.CENTER);
+        }
+    }
+
+    private View cycleProgressCard(Habit habit) {
+        LocalDate date = dateFor(habit);
+        GardenTree cycle = habit.activeTree();
+        int current = cycle == null ? 0 : cycle.actionsInPeriod(date, habit.periodDays);
+        boolean completed = current >= habit.targetCount;
+        boolean warning = isPeriodDeadlineNear(habit, date) && !completed;
+
+        LinearLayout card = card(SURFACE);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(17), dp(16), dp(17), dp(15));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        CycleProgressView ring = new CycleProgressView(this, current, habit.targetCount, warning);
+        ring.setTag("habit_cycle_ring_" + habit.id);
+        row.addView(ring, new LinearLayout.LayoutParams(dp(96), dp(96)));
+
+        LinearLayout copy = new LinearLayout(this);
+        copy.setOrientation(LinearLayout.VERTICAL);
+        TextView title = text(completed ? "本周期已完成 ✓" : "本周期：" + current + " / " + habit.targetCount + " 次",
+                18, completed ? GREEN : TEXT, true);
+        title.setTag("habit_cycle_title_" + habit.id);
+        copy.addView(title);
+        TextView gap = text(completed ? "目标已达成，小树获得一次成长" : "还差 " + (habit.targetCount - current) + " 次完成",
+                13, MUTED, false);
+        gap.setTag("habit_cycle_gap_" + habit.id);
+        add(copy, gap, -1, -2, 0, 5, 0, 0);
+        TextView remaining = chip("", SOFT_GREEN, GREEN);
+        remaining.setTag("habit_cycle_remaining_" + habit.id);
+        styleCycleRemaining(remaining, habit, date, completed, warning);
+        add(copy, remaining, -2, -2, 0, 9, 0, 0);
+        row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
+        ((LinearLayout.LayoutParams) copy.getLayoutParams()).setMargins(dp(17), 0, 0, 0);
+        card.addView(row);
+
+        TextView dates = text(periodDateRange(habit, date), 12, MUTED, false);
+        dates.setTag("habit_cycle_dates_" + habit.id);
+        dates.setGravity(Gravity.CENTER);
+        add(card, dates, -1, -2, 0, 12, 0, 0);
+        return card;
+    }
+
+    private void styleCycleRemaining(TextView view, Habit habit, LocalDate date,
+                                     boolean completed, boolean warning) {
+        long days = Math.max(0, java.time.temporal.ChronoUnit.DAYS.between(date, habit.currentPeriodEnd(date)));
+        String remaining = days == 0 ? "周期剩余：今天" : "周期剩余：" + days + " 天";
+        if (completed) {
+            view.setText("本周期已完成");
+            view.setTextColor(GREEN);
+            view.setBackground(rounded(SOFT_GREEN, 99));
+        } else if (warning) {
+            view.setText(remaining + " · 即将截止");
+            view.setTextColor(Color.rgb(140, 89, 24));
+            view.setBackground(rounded(Color.rgb(250, 235, 199), 99));
+        } else {
+            view.setText(remaining);
+            view.setTextColor(GREEN);
+            view.setBackground(rounded(SOFT_GREEN, 99));
+        }
+    }
+
+    private boolean isPeriodDeadlineNear(Habit habit, LocalDate date) {
+        long days = Math.max(0, java.time.temporal.ChronoUnit.DAYS.between(date, habit.currentPeriodEnd(date)));
+        int warningWindow = Math.max(0, Math.min(2, (habit.periodDays - 1) / 3));
+        return days <= warningWindow;
+    }
+
+    private String periodDateRange(Habit habit, LocalDate date) {
+        DateTimeFormatter formatter = DateTimeFormatter.ofPattern("M月d日", Locale.CHINA);
+        return "周期：" + habit.currentPeriodStart(date).format(formatter)
+                + " — " + habit.currentPeriodEnd(date).format(formatter);
     }
 
     private void showDeleteConfirmation(Habit habit) {
@@ -872,7 +1595,7 @@ public final class MainActivity extends Activity {
         confirm.setOnClickListener(v -> {
             dialog.dismiss();
             habits.remove(habit);
-            store.save(habits);
+            persistHabits();
             activeHabit = null;
             go(Page.TODAY);
         });
@@ -968,6 +1691,18 @@ public final class MainActivity extends Activity {
         Runnable back = () -> go(editing ? Page.DETAIL : Page.TODAY);
         content.addView(simpleHeader(editing ? "编辑习惯" : "创建习惯", editing ? "调整习惯名称与执行周期。" : "先选一棵喜欢的树，再为习惯命名。", back));
         final int[] species = {editing ? existing.displaySpecies() : 0};
+        EditText input = new EditText(this);
+        input.setText(editing ? existing.name : "");
+        input.setHint("例如：每天阅读 20 分钟");
+        input.setTextSize(16);
+        input.setSingleLine(true);
+        input.setPadding(dp(15), 0, dp(15), 0);
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(18)});
+        input.setBackground(rounded(SURFACE, 14));
+        EditText daysInput = numberInput(editing ? existing.periodDays : 1, "天数");
+        EditText countInput = numberInput(editing ? existing.targetCount : 1, "次数");
+        List<String> reminderTimes = new ArrayList<>(editing ? existing.reminderTimes : List.of());
+        final boolean[] deadlineReminder = {editing ? existing.deadlineReminder : true};
 
         add(content, text(editing ? "当前树种" : "选择小树", 13, MUTED, true), -1, -2, 0, 20, 0, 8);
         if (editing) {
@@ -1006,67 +1741,71 @@ public final class MainActivity extends Activity {
             content.addView(speciesRow, new LinearLayout.LayoutParams(-1, dp(137)));
         }
 
+        if (!editing) {
+            add(content, text("从模板开始", 13, MUTED, true), -1, -2, 0, 18, 0, 8);
+            LinearLayout templates = new LinearLayout(this);
+            templates.setOrientation(LinearLayout.VERTICAL);
+            String[] names = {"喝水", "运动", "阅读", "整理房间"};
+            String[] labels = {"喝水 · 1天8次", "运动 · 7天3次", "阅读 · 1天1次", "整理房间 · 7天1次"};
+            int[][] schedules = {{1, 8}, {7, 3}, {1, 1}, {7, 1}};
+            for (int rowIndex = 0; rowIndex < 2; rowIndex++) {
+                LinearLayout row = new LinearLayout(this);
+                for (int column = 0; column < 2; column++) {
+                    final int index = rowIndex * 2 + column;
+                    Button template = smallChoice(labels[index], false);
+                    template.setOnClickListener(v -> {
+                        input.setText(names[index]);
+                        input.setSelection(input.length());
+                        daysInput.setText(String.valueOf(schedules[index][0]));
+                        countInput.setText(String.valueOf(schedules[index][1]));
+                    });
+                    row.addView(template, weightedWithMargins(column == 0 ? 0 : 4, 0, column == 0 ? 4 : 0, 7));
+                }
+                templates.addView(row, new LinearLayout.LayoutParams(-1, dp(43)));
+            }
+            content.addView(templates);
+        }
+
         add(content, text("习惯名称", 13, MUTED, true), -1, -2, 0, 20, 0, 8);
-        EditText input = new EditText(this);
-        input.setText(editing ? existing.name : "");
-        input.setHint("例如：每天阅读 20 分钟");
-        input.setTextSize(16);
-        input.setSingleLine(true);
-        input.setPadding(dp(15), 0, dp(15), 0);
-        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(18)});
-        input.setBackground(rounded(SURFACE, 14));
         content.addView(input, new LinearLayout.LayoutParams(-1, dp(54)));
         TextView error = text("请输入习惯名称", 12, DANGER, false);
         error.setVisibility(View.GONE);
         add(content, error, -1, -2, 3, 5, 0, 0);
-        if (!editing) {
-            add(content, text("快速选择", 13, MUTED, true), -1, -2, 0, 18, 0, 8);
-            LinearLayout presets = new LinearLayout(this);
-            presets.setOrientation(LinearLayout.VERTICAL);
-            String[] presetNames = {"每天阅读", "23:30 前睡觉", "运动 30 分钟", "喝 8 杯水"};
-            for (int rowIndex = 0; rowIndex < 2; rowIndex++) {
-                LinearLayout presetRow = new LinearLayout(this);
-                for (int column = 0; column < 2; column++) {
-                    String presetName = presetNames[rowIndex * 2 + column];
-                    Button preset = smallChoice(presetName, false);
-                    preset.setOnClickListener(v -> input.setText(presetName));
-                    presetRow.addView(preset, weightedWithMargins(column == 0 ? 0 : 4, 0, column == 0 ? 4 : 0, 7));
-                }
-                presets.addView(presetRow, new LinearLayout.LayoutParams(-1, dp(43)));
-            }
-            content.addView(presets);
-        }
         add(content, text("执行频率", 13, MUTED, true), -1, -2, 0, 20, 0, 8);
         LinearLayout schedule = card(SURFACE);
         schedule.setOrientation(LinearLayout.HORIZONTAL);
         schedule.setGravity(Gravity.CENTER_VERTICAL);
         schedule.setPadding(dp(14), dp(9), dp(14), dp(9));
         schedule.addView(text("每", 15, TEXT, true));
-        EditText daysInput = numberInput(editing ? existing.periodDays : 1, "天数");
         add(schedule, daysInput, dp(66), dp(46), 8, 0, 8, 0);
         schedule.addView(text("天完成", 15, TEXT, true));
-        EditText countInput = numberInput(editing ? existing.targetCount : 1, "次数");
         add(schedule, countInput, dp(66), dp(46), 8, 0, 8, 0);
         schedule.addView(text("次", 15, TEXT, true));
         content.addView(schedule, new LinearLayout.LayoutParams(-1, dp(64)));
 
-        LinearLayout schedulePresets = new LinearLayout(this);
-        int[][] presets = {{1, 1}, {1, 8}, {7, 3}};
-        String[] presetLabels = {"每天 1 次", "每天 8 次", "7 天 3 次"};
-        for (int i = 0; i < presets.length; i++) {
-            final int index = i;
-            Button preset = smallChoice(presetLabels[i], false);
-            preset.setOnClickListener(v -> {
-                daysInput.setText(String.valueOf(presets[index][0]));
-                countInput.setText(String.valueOf(presets[index][1]));
-            });
-            schedulePresets.addView(preset, weightedWithMargins(i == 0 ? 0 : 4, 0, i == presets.length - 1 ? 0 : 4, 0));
-        }
-        add(content, schedulePresets, -1, dp(42), 0, 8, 0, 0);
         TextView scheduleError = text("天数需为 1～365，次数需为 1～99", 12, DANGER, false);
         scheduleError.setVisibility(View.GONE);
         add(content, scheduleError, -1, -2, 3, 5, 0, 0);
         add(content, text("每点击一次记一次进度；达到目标次数后，本周期才成功并推动树成长。", 12, MUTED, false), -1, -2, 2, 8, 2, 0);
+
+        add(content, text("提醒", 13, MUTED, true), -1, -2, 0, 22, 0, 8);
+        LinearLayout reminderList = new LinearLayout(this);
+        reminderList.setOrientation(LinearLayout.VERTICAL);
+        renderReminderTimes(reminderList, reminderTimes);
+        content.addView(reminderList, new LinearLayout.LayoutParams(-1, -2));
+        Button addReminder = secondaryButton("＋ 添加提醒时间");
+        addReminder.setOnClickListener(v -> showReminderTimeDialog(reminderTimes,
+                () -> renderReminderTimes(reminderList, reminderTimes)));
+        add(content, addReminder, -1, dp(46), 0, 8, 0, 0);
+        Button deadlineToggle = secondaryButton("");
+        styleDeadlineReminderButton(deadlineToggle, deadlineReminder[0]);
+        deadlineToggle.setOnClickListener(v -> {
+            deadlineReminder[0] = !deadlineReminder[0];
+            styleDeadlineReminderButton(deadlineToggle, deadlineReminder[0]);
+        });
+        add(content, deadlineToggle, -1, dp(46), 0, 9, 0, 0);
+        add(content, text("截止提醒会在周期最后一天 18:00 左右出现；如果已经达标，则不会发送。", 12, MUTED, false), -1, -2, 2, 7, 2, 0);
+
         Button save = primaryButton(editing ? "保存修改" : "种下这棵树");
         save.setOnClickListener(v -> {
             String name = input.getText().toString().trim();
@@ -1082,16 +1821,214 @@ public final class MainActivity extends Activity {
             if (editing) {
                 existing.name = name;
                 existing.changeSchedule(periodDays, targetCount, dateFor(existing));
-                store.save(habits);
+                existing.setReminders(reminderTimes, deadlineReminder[0]);
+                persistHabits();
+                if (!reminderTimes.isEmpty() || deadlineReminder[0]) requestNotificationPermissionIfNeeded();
                 go(Page.DETAIL);
             } else {
-                habits.add(new Habit(name, species[0], periodDays, targetCount));
-                store.save(habits);
+                Habit habit = new Habit(name, species[0], periodDays, targetCount);
+                habit.setReminders(reminderTimes, deadlineReminder[0]);
+                habits.add(habit);
+                persistHabits();
+                if (!reminderTimes.isEmpty() || deadlineReminder[0]) requestNotificationPermissionIfNeeded();
                 go(Page.TODAY);
             }
         });
         add(content, save, -1, dp(54), 0, 28, 0, 28);
         return scroll(content);
+    }
+
+    private void renderReminderTimes(LinearLayout container, List<String> times) {
+        container.removeAllViews();
+        if (times.isEmpty()) {
+            LinearLayout empty = card(SURFACE);
+            empty.setPadding(dp(14), dp(12), dp(14), dp(12));
+            empty.addView(text("尚未设置固定提醒时间", 13, MUTED, false));
+            container.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+            return;
+        }
+        times.sort(String::compareTo);
+        for (String time : new ArrayList<>(times)) {
+            LinearLayout row = card(SURFACE);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(14), dp(7), dp(8), dp(7));
+            row.addView(text("⏰  " + time, 15, TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
+            Button remove = smallChoice("移除", false);
+            remove.setOnClickListener(v -> {
+                times.remove(time);
+                renderReminderTimes(container, times);
+            });
+            row.addView(remove, new LinearLayout.LayoutParams(dp(72), dp(36)));
+            add(container, row, -1, dp(52), 0, container.getChildCount() == 0 ? 0 : 7, 0, 0);
+        }
+    }
+
+    private void showReminderTimeDialog(List<String> times, Runnable onChanged) {
+        Dialog dialog = new Dialog(this);
+        dialog.setCancelable(true);
+        dialog.setCanceledOnTouchOutside(true);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(22), dp(20), dp(22), dp(20));
+        panel.setBackground(rounded(SURFACE, 22));
+        TextView title = text("添加提醒时间", 20, TEXT, true);
+        title.setGravity(Gravity.CENTER);
+        panel.addView(title);
+        add(panel, text("可以为同一个习惯添加多个提醒点", 13, MUTED, false), -1, -2, 0, 7, 0, 0);
+
+        LocalTime suggested = LocalTime.now().plusHours(1).withMinute(0);
+        LinearLayout inputs = new LinearLayout(this);
+        inputs.setGravity(Gravity.CENTER);
+        EditText hour = numberInput(suggested.getHour(), "小时");
+        EditText minute = numberInput(suggested.getMinute(), "分钟");
+        inputs.addView(hour, new LinearLayout.LayoutParams(dp(72), dp(48)));
+        TextView colon = text(" : ", 22, TEXT, true);
+        colon.setGravity(Gravity.CENTER);
+        inputs.addView(colon, new LinearLayout.LayoutParams(dp(34), dp(48)));
+        inputs.addView(minute, new LinearLayout.LayoutParams(dp(72), dp(48)));
+        add(panel, inputs, -1, dp(48), 0, 18, 0, 0);
+        TextView error = text("请输入 00:00～23:59 之间的时间", 12, DANGER, false);
+        error.setGravity(Gravity.CENTER);
+        error.setVisibility(View.GONE);
+        add(panel, error, -1, -2, 0, 7, 0, 0);
+
+        LinearLayout actions = new LinearLayout(this);
+        Button cancel = secondaryButton("取消");
+        Button confirm = primaryButton("添加");
+        cancel.setOnClickListener(v -> dialog.dismiss());
+        confirm.setOnClickListener(v -> {
+            int selectedHour = parsePositiveInt(hour);
+            int selectedMinute = parsePositiveInt(minute);
+            if (selectedHour < 0 || selectedHour > 23 || selectedMinute < 0 || selectedMinute > 59) {
+                error.setVisibility(View.VISIBLE);
+                return;
+            }
+            String value = String.format(Locale.CHINA, "%02d:%02d", selectedHour, selectedMinute);
+            if (!times.contains(value)) times.add(value);
+            times.sort(String::compareTo);
+            onChanged.run();
+            dialog.dismiss();
+        });
+        actions.addView(cancel, weightedWithMargins(0, 0, 6, 0));
+        actions.addView(confirm, weightedWithMargins(6, 0, 0, 0));
+        add(panel, actions, -1, dp(48), 0, 18, 0, 0);
+        dialog.setContentView(panel);
+        Window dialogWindow = dialog.getWindow();
+        if (dialogWindow != null) {
+            dialogWindow.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            dialogWindow.setDimAmount(.36f);
+        }
+        dialog.show();
+        if (dialogWindow != null) {
+            int maxWidth = Math.min(dp(350), getResources().getDisplayMetrics().widthPixels - dp(44));
+            dialogWindow.setLayout(maxWidth, WindowManager.LayoutParams.WRAP_CONTENT);
+            dialogWindow.setGravity(Gravity.CENTER);
+        }
+    }
+
+    private void styleDeadlineReminderButton(Button button, boolean enabled) {
+        button.setText(enabled ? "周期截止提醒：已开启 ✓" : "周期截止提醒：已关闭");
+        button.setTextColor(enabled ? GREEN : MUTED);
+        button.setBackground(rounded(enabled ? SOFT_GREEN : Color.rgb(234, 233, 226), 14));
+    }
+
+    private void requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQUEST_NOTIFICATIONS);
+            return;
+        }
+        android.app.NotificationManager manager =
+                (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (manager != null && !manager.areNotificationsEnabled()) openNotificationSettings();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQUEST_NOTIFICATIONS) return;
+        boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        Toast.makeText(this, granted ? "通知提醒已开启" : "未开启通知权限，可稍后在设置中调整",
+                Toast.LENGTH_LONG).show();
+        if (granted && !developerMode) ReminderScheduler.scheduleAll(this, habits);
+    }
+
+    private String notificationPermissionLabel() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            return "尚未授权，点击开启";
+        }
+        android.app.NotificationManager manager =
+                (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        return manager != null && manager.areNotificationsEnabled()
+                ? "通知权限已开启" : "系统通知已关闭，点击前往设置";
+    }
+
+    private void openNotificationSettings() {
+        Intent intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+        intent.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+        try {
+            startActivity(intent);
+        } catch (Exception ignored) {
+            openAppSettings();
+        }
+    }
+
+    private void openAppSettings() {
+        Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + getPackageName()));
+        startActivity(intent);
+    }
+
+    private void showXiaomiReminderGuide() {
+        Dialog dialog = new Dialog(this);
+        dialog.setCancelable(true);
+        dialog.setCanceledOnTouchOutside(true);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(22), dp(20), dp(22), dp(20));
+        panel.setBackground(rounded(SURFACE, 22));
+        TextView title = text("小米 / Redmi 提醒设置", 20, TEXT, true);
+        title.setGravity(Gravity.CENTER);
+        panel.addView(title);
+        add(panel, text("为了让提醒在锁屏和省电状态下正常出现，请检查：\n\n"
+                + "1. 允许习惯森林发送通知。\n"
+                + "2. 在自启动管理中允许自启动。\n"
+                + "3. 将省电策略设为“无限制”。\n"
+                + "4. 如仍收不到提醒，可在最近任务中锁定应用。",
+                13, MUTED, false), -1, -2, 0, 14, 0, 0);
+        Button miui = primaryButton("打开小米自启动管理");
+        miui.setOnClickListener(v -> {
+            try {
+                Intent intent = new Intent();
+                intent.setComponent(new ComponentName("com.miui.securitycenter",
+                        "com.miui.permcenter.autostart.AutoStartManagementActivity"));
+                startActivity(intent);
+            } catch (Exception ignored) {
+                openAppSettings();
+            }
+        });
+        add(panel, miui, -1, dp(48), 0, 18, 0, 0);
+        Button appSettings = secondaryButton("打开应用系统设置");
+        appSettings.setOnClickListener(v -> openAppSettings());
+        add(panel, appSettings, -1, dp(48), 0, 9, 0, 0);
+        Button close = secondaryButton("知道了");
+        close.setOnClickListener(v -> dialog.dismiss());
+        add(panel, close, -1, dp(48), 0, 9, 0, 0);
+        dialog.setContentView(panel);
+        Window dialogWindow = dialog.getWindow();
+        if (dialogWindow != null) {
+            dialogWindow.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            dialogWindow.setDimAmount(.36f);
+        }
+        dialog.show();
+        if (dialogWindow != null) {
+            int maxWidth = Math.min(dp(370), getResources().getDisplayMetrics().widthPixels - dp(38));
+            dialogWindow.setLayout(maxWidth, WindowManager.LayoutParams.WRAP_CONTENT);
+            dialogWindow.setGravity(Gravity.CENTER);
+        }
     }
 
     private void styleFormSpeciesChoices(View[] choices, int selected) {
@@ -1131,9 +2068,87 @@ public final class MainActivity extends Activity {
         return "每 " + habit.periodDays + " 天 " + habit.targetCount + " 次";
     }
 
+    private void showOnboarding(boolean firstUse) {
+        Dialog dialog = new Dialog(this);
+        dialog.setCancelable(true);
+        dialog.setCanceledOnTouchOutside(false);
+
+        String[] icons = {"🌳", "💧", "🌱"};
+        String[] titles = {"一个习惯，一座花园", "完成周期，树就成长", "每一棵树都会留下"};
+        String[] messages = {
+                "为每个想坚持的习惯建立一座独立花园，花园会保存它的全部成长记录。",
+                "在你设定的周期内达到目标次数，就算完成一个周期，小树会向下一阶段成长。",
+                "树成年或枯萎后仍会留在花园里。想继续坚持时，可以选择新的树种重新种植。"
+        };
+        int[] step = {0};
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(24), dp(22), dp(24), dp(20));
+        panel.setBackground(rounded(SURFACE, 24));
+
+        TextView icon = text(icons[0], 42, TEXT, false);
+        icon.setGravity(Gravity.CENTER);
+        panel.addView(icon, new LinearLayout.LayoutParams(-1, dp(66)));
+        TextView title = text(titles[0], 21, TEXT, true);
+        title.setGravity(Gravity.CENTER);
+        panel.addView(title);
+        TextView message = text(messages[0], 14, MUTED, false);
+        message.setGravity(Gravity.CENTER);
+        add(panel, message, -1, -2, 2, 12, 2, 0);
+        TextView dots = text("●  ○  ○", 15, GREEN, true);
+        dots.setGravity(Gravity.CENTER);
+        add(panel, dots, -1, dp(32), 0, 17, 0, 0);
+
+        LinearLayout actions = new LinearLayout(this);
+        Button skip = secondaryButton(firstUse ? "跳过" : "关闭");
+        Button next = primaryButton("下一步");
+        actions.addView(skip, weightedWithMargins(0, 0, 6, 0));
+        actions.addView(next, weightedWithMargins(6, 0, 0, 0));
+        add(panel, actions, -1, dp(48), 0, 14, 0, 0);
+
+        Runnable refresh = () -> {
+            icon.setText(icons[step[0]]);
+            title.setText(titles[step[0]]);
+            message.setText(messages[step[0]]);
+            dots.setText(step[0] == 0 ? "●  ○  ○" : step[0] == 1 ? "○  ●  ○" : "○  ○  ●");
+            next.setText(step[0] < 2 ? "下一步" : firstUse ? "开始种树" : "完成");
+        };
+        skip.setOnClickListener(v -> {
+            onboardingPreferences.edit().putBoolean(ONBOARDING_COMPLETE, true).apply();
+            dialog.dismiss();
+        });
+        next.setOnClickListener(v -> {
+            if (step[0] < 2) {
+                step[0] += 1;
+                refresh.run();
+                return;
+            }
+            onboardingPreferences.edit().putBoolean(ONBOARDING_COMPLETE, true).apply();
+            dialog.dismiss();
+            if (firstUse) go(Page.CREATE);
+        });
+        dialog.setOnCancelListener(value ->
+                onboardingPreferences.edit().putBoolean(ONBOARDING_COMPLETE, true).apply());
+
+        dialog.setContentView(panel);
+        Window dialogWindow = dialog.getWindow();
+        if (dialogWindow != null) {
+            dialogWindow.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            dialogWindow.setDimAmount(.36f);
+        }
+        dialog.show();
+        if (dialogWindow != null) {
+            int maxWidth = Math.min(dp(370), getResources().getDisplayMetrics().widthPixels - dp(38));
+            dialogWindow.setLayout(maxWidth, WindowManager.LayoutParams.WRAP_CONTENT);
+            dialogWindow.setGravity(Gravity.CENTER);
+        }
+    }
+
     private View buildSettingsPage() {
         LinearLayout content = pageColumn();
-        content.addView(simpleHeader("设置", "了解树木成长与花园规则。", () -> go(Page.TODAY)));
+        content.addView(simpleHeader("设置", "了解树木成长与花园规则。", null));
         add(content, text("成长规则", 17, TEXT, true), -1, -2, 2, 24, 0, 5);
         add(content, infoRow("✓", "30 个成功周期长成", "1、3、5、7、14 个成功周期构成五段成长路程。"), -1, -2, 0, 8, 0, 0);
         add(content, infoRow("◷", "自定义执行周期", "可设置每 N 天完成 M 次；达到 M 次才算一个成功周期。"), -1, -2, 0, 8, 0, 0);
@@ -1141,9 +2156,27 @@ public final class MainActivity extends Activity {
         add(content, infoRow("🍂", "不可复苏", "枯萎树会留在花园，但不能继续浇水。"), -1, -2, 0, 8, 0, 0);
         add(content, infoRow("🌳", "成年树", "完成后永久留在花园，不会自动种新树。"), -1, -2, 0, 8, 0, 0);
         add(content, infoRow("🌱", "手动重新种植", "点击“再种一棵”并选择树种后，才开始新周期。"), -1, -2, 0, 8, 0, 0);
+        add(content, text("提醒与权限", 17, TEXT, true), -1, -2, 2, 26, 0, 5);
+        View notifications = infoRow("🔔", "通知权限", notificationPermissionLabel());
+        notifications.setOnClickListener(v -> {
+            if (Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestNotificationPermissionIfNeeded();
+            } else {
+                openNotificationSettings();
+            }
+        });
+        add(content, notifications, -1, -2, 0, 8, 0, 0);
+        View xiaomi = infoRow("⚙", "小米 / Redmi 后台运行", "查看通知、自启动与省电设置说明");
+        xiaomi.setOnClickListener(v -> showXiaomiReminderGuide());
+        add(content, xiaomi, -1, -2, 0, 8, 0, 0);
+        add(content, text("帮助", 17, TEXT, true), -1, -2, 2, 26, 0, 5);
+        View onboarding = infoRow("?", "新手引导", "重新查看三个核心规则");
+        onboarding.setOnClickListener(v -> showOnboarding(false));
+        add(content, onboarding, -1, -2, 0, 8, 0, 0);
         add(content, text("数据与版本", 17, TEXT, true), -1, -2, 2, 26, 0, 5);
         add(content, infoRow("⌂", "本地保存", "习惯和浇水记录只保存在这台手机上。"), -1, -2, 0, 8, 0, 0);
-        View versionRow = infoRow("i", "习惯森林 MVP", "版本 0.9.2");
+        View versionRow = infoRow("i", "习惯森林 MVP", "版本 0.16.3");
         if (isDebuggable() && !developerMode) versionRow.setOnClickListener(v -> handleDeveloperVersionTap());
         add(content, versionRow, -1, -2, 0, 8, 0, developerMode ? 0 : 24);
         if (developerMode) {
@@ -1204,7 +2237,7 @@ public final class MainActivity extends Activity {
     }
 
     private void disableDeveloperMode() {
-        store.save(habits);
+        persistHabits();
         developerPreferences.edit().putBoolean(DEVELOPER_ENABLED, false).apply();
         developerMode = false;
         store = new HabitStore(this, HabitStore.NORMAL_PREFS);
@@ -1260,7 +2293,9 @@ public final class MainActivity extends Activity {
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
         titleRow.addView(text("开发者工具", 17, DEVELOPER_ORANGE, true), new LinearLayout.LayoutParams(0, -2, 1));
-        titleRow.addView(chip("模拟日期 " + dateFor(habit), Color.WHITE, DEVELOPER_ORANGE));
+        TextView dateChip = chip("模拟日期 " + dateFor(habit), Color.WHITE, DEVELOPER_ORANGE);
+        dateChip.setTag("developer_date_" + habit.id);
+        titleRow.addView(dateChip);
         panel.addView(titleRow);
 
         GardenTree active = habit.activeTree();
@@ -1269,14 +2304,13 @@ public final class MainActivity extends Activity {
             return panel;
         }
 
-        String state = "当前：" + Habit.STAGE_NAMES[active.stage()]
-                + "  ·  打卡 " + active.waterCount + " / 30"
-                + "  ·  漏浇 " + active.missedInStage + " / " + active.missLimit();
-        add(panel, text(state, 12, MUTED, false), -1, -2, 0, 9, 0, 0);
+        TextView state = text(developerStateLabel(habit), 12, MUTED, false);
+        state.setTag("developer_state_" + habit.id);
+        add(panel, state, -1, -2, 0, 9, 0, 0);
 
         LinearLayout dayActions = new LinearLayout(this);
-        Button success = secondaryButton("＋ 完成一周期");
-        success.setOnClickListener(v -> simulateSuccessfulDay(habit));
+        Button success = secondaryButton("＋ 完成一次");
+        success.setOnClickListener(v -> simulateSuccessfulAction(habit, success));
         Button miss = dangerButton("＋ 漏浇一周期");
         miss.setOnClickListener(v -> simulateMissedDay(habit));
         dayActions.addView(success, weightedWithMargins(0, 0, 5, 0));
@@ -1298,14 +2332,14 @@ public final class MainActivity extends Activity {
         return panel;
     }
 
-    private void simulateSuccessfulDay(Habit habit) {
+    private void simulateSuccessfulAction(Habit habit, Button source) {
         if (!developerMode || !habit.hasActiveTree()) return;
-        LocalDate next = nextSimulationPeriod(habit);
-        if (!habit.simulateSuccess(next)) return;
-        setDeveloperDate(habit, next);
-        store.save(habits);
-        Toast.makeText(this, habit.hasActiveTree() ? "已模拟完成一个周期" : "模拟完成：这棵树已长成", Toast.LENGTH_SHORT).show();
-        render();
+        LocalDate date = dateFor(habit);
+        if (habit.wateredOn(date)) {
+            date = nextSimulationPeriod(habit, date);
+            setDeveloperDate(habit, date);
+        }
+        waterHabit(habit, source);
     }
 
     private LocalDate nextSimulationPeriod(Habit habit) {
@@ -1322,7 +2356,7 @@ public final class MainActivity extends Activity {
         LocalDate next = nextSimulationPeriod(habit);
         habit.simulateMiss(next);
         setDeveloperDate(habit, next);
-        store.save(habits);
+        persistHabits();
         Toast.makeText(this, habit.hasActiveTree() ? "已模拟漏浇一个周期" : "达到容错上限，这棵树已永久枯萎", Toast.LENGTH_SHORT).show();
         render();
     }
@@ -1337,7 +2371,7 @@ public final class MainActivity extends Activity {
             habit.simulateSuccess(date);
         }
         setDeveloperDate(habit, date);
-        store.save(habits);
+        persistHabits();
         render();
     }
 
@@ -1349,14 +2383,14 @@ public final class MainActivity extends Activity {
             habit.simulateSuccess(date);
         }
         setDeveloperDate(habit, date);
-        store.save(habits);
+        persistHabits();
         Toast.makeText(this, "模拟完成：成年树已留在花园", Toast.LENGTH_SHORT).show();
         render();
     }
 
     private void resetDeveloperTree(Habit habit) {
         if (!developerMode || !habit.resetActiveTree(dateFor(habit))) return;
-        store.save(habits);
+        persistHabits();
         Toast.makeText(this, "当前测试树已重置", Toast.LENGTH_SHORT).show();
         render();
     }
@@ -1475,19 +2509,56 @@ public final class MainActivity extends Activity {
     private View progressBar(Habit habit) {
         FrameLayout track = new FrameLayout(this);
         track.setBackground(rounded(Color.rgb(232, 233, 226), 99));
-        int current = Habit.STAGE_THRESHOLDS[habit.stage()];
-        int target = habit.nextStageTarget();
-        float fraction;
-        if (!habit.hasActiveTree() && healthOf(habit) == Habit.Health.MATURE) {
-            fraction = 1f;
-        } else {
-            fraction = target == current ? 1f
-                    : (habit.currentTreeWaterCount() - current) / (float) (target - current);
-        }
         View fill = new View(this);
         fill.setBackground(rounded(GREEN, 99));
-        track.addView(fill, new FrameLayout.LayoutParams(Math.max(dp(8), (int) (dp(280) * Math.min(1f, fraction))), -1));
+        track.addView(fill, new FrameLayout.LayoutParams(0, -1));
+        track.addOnLayoutChangeListener((view, left, top, right, bottom,
+                                         oldLeft, oldTop, oldRight, oldBottom) -> {
+            int width = right - left;
+            if (width <= 0 || width == oldRight - oldLeft) return;
+            ViewGroup.LayoutParams params = fill.getLayoutParams();
+            params.width = progressWidth(width, progressFraction(habit));
+            fill.setLayoutParams(params);
+        });
         return track;
+    }
+
+    private void updateProgressBar(FrameLayout track, Habit habit) {
+        animateProgressBarToFraction(track, progressFraction(habit), 360L);
+    }
+
+    private void animateProgressBarToFraction(FrameLayout track, float fraction, long duration) {
+        if (track.getChildCount() == 0) return;
+        View fill = track.getChildAt(0);
+        int available = track.getWidth() > 0 ? track.getWidth() : dp(280);
+        int targetWidth = progressWidth(available, fraction);
+        ViewGroup.LayoutParams params = fill.getLayoutParams();
+        int startWidth = params.width;
+        ValueAnimator animator = ValueAnimator.ofInt(startWidth, targetWidth);
+        animator.setDuration(duration);
+        animator.setInterpolator(new PathInterpolator(.20f, 0f, 0f, 1f));
+        animator.addUpdateListener(value -> {
+            ViewGroup.LayoutParams layout = fill.getLayoutParams();
+            layout.width = (Integer) value.getAnimatedValue();
+            fill.setLayoutParams(layout);
+        });
+        animator.start();
+    }
+
+    private int progressWidth(int available, float fraction) {
+        float safeFraction = Math.max(0f, Math.min(1f, fraction));
+        return safeFraction <= 0f ? 0 : Math.max(dp(2), (int) (available * safeFraction));
+    }
+
+    private float progressFraction(Habit habit) {
+        if (!habit.hasActiveTree() && healthOf(habit) == Habit.Health.MATURE) return 1f;
+        float completedCycles = habit.currentTreeWaterCount();
+        float partialCycle = 0f;
+        LocalDate date = dateFor(habit);
+        if (!habit.isPaused(date) && !habit.wateredOn(date)) {
+            partialCycle = habit.periodProgress(date) / (float) Math.max(1, habit.targetCount);
+        }
+        return (completedCycles + partialCycle) / 30f;
     }
 
     private View statCard(String label, String value) {
@@ -1634,8 +2705,8 @@ public final class MainActivity extends Activity {
 
     private int[] healthColors(Habit.Health health) {
         switch (health) {
+            case PAUSED: return new int[]{Color.rgb(226, 236, 231), Color.rgb(76, 105, 91)};
             case HEALTHY: return new int[]{Color.rgb(220, 241, 225), Color.rgb(43, 108, 70)};
-            case THIRSTY: return new int[]{Color.rgb(247, 232, 194), Color.rgb(140, 93, 27)};
             case DORMANT: return new int[]{Color.rgb(232, 226, 211), Color.rgb(111, 91, 62)};
             case RECOVERING: return new int[]{Color.rgb(220, 239, 231), Color.rgb(42, 119, 88)};
             case WITHERED: return new int[]{Color.rgb(231, 216, 204), Color.rgb(116, 75, 52)};

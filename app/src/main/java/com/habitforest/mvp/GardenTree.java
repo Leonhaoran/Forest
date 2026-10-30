@@ -16,6 +16,7 @@ final class GardenTree {
     final String id;
     final int species;
     final String plantedOn;
+    String periodAnchorOn;
     final List<String> wateringDates;
     int waterCount;
     int missedInStage;
@@ -31,6 +32,7 @@ final class GardenTree {
                 UUID.randomUUID().toString(),
                 clampSpecies(species),
                 plantedDate.toString(),
+                plantedDate.toString(),
                 0,
                 0,
                 1,
@@ -43,13 +45,15 @@ final class GardenTree {
         );
     }
 
-    private GardenTree(String id, int species, String plantedOn, int waterCount, int missedInStage,
+    private GardenTree(String id, int species, String plantedOn, String periodAnchorOn,
+                       int waterCount, int missedInStage,
                        int evaluatedPeriods,
                        String evaluatedThrough, String lastWatered, String recoveredOn,
                        String finishedOn, Status status, List<String> wateringDates) {
         this.id = id;
         this.species = clampSpecies(species);
         this.plantedOn = plantedOn;
+        this.periodAnchorOn = periodAnchorOn;
         this.waterCount = Math.max(0, waterCount);
         this.missedInStage = Math.max(0, missedInStage);
         this.evaluatedPeriods = Math.max(1, evaluatedPeriods);
@@ -87,14 +91,19 @@ final class GardenTree {
     }
 
     int actionsInPeriod(LocalDate date, int periodDays) {
-        LocalDate planted = parseDate(plantedOn, date);
-        int targetPeriod = Habit.periodIndex(planted, date, periodDays);
+        LocalDate anchor = scheduleAnchor(date);
+        int targetPeriod = Habit.periodIndex(anchor, date, periodDays);
         int count = 0;
         for (String raw : wateringDates) {
             LocalDate watered = parseDate(raw, null);
-            if (watered != null && Habit.periodIndex(planted, watered, periodDays) == targetPeriod) count++;
+            if (watered != null && !watered.isBefore(anchor)
+                    && Habit.periodIndex(anchor, watered, periodDays) == targetPeriod) count++;
         }
         return count;
+    }
+
+    LocalDate scheduleAnchor(LocalDate fallback) {
+        return parseDate(periodAnchorOn, parseDate(plantedOn, fallback));
     }
 
     boolean completedPeriod(LocalDate date, int periodDays, int targetCount) {
@@ -106,7 +115,9 @@ final class GardenTree {
     }
 
     boolean water(LocalDate today, int periodDays, int targetCount) {
-        if (status != Status.ACTIVE || completedPeriod(today, periodDays, targetCount)) return false;
+        if (status != Status.ACTIVE) return false;
+        if (today.isBefore(scheduleAnchor(today))) restartSchedule(today);
+        if (completedPeriod(today, periodDays, targetCount)) return false;
         int previousStage = stage();
         if (missedInStage > 0) recoveredOn = today.toString();
         lastWatered = today.toString();
@@ -123,6 +134,36 @@ final class GardenTree {
         return true;
     }
 
+    boolean canUndoLatestAction(LocalDate date, int periodDays) {
+        return actionsInPeriod(date, periodDays) > 0;
+    }
+
+    boolean undoLatestAction(LocalDate date, int periodDays, int targetCount) {
+        if (status == Status.WITHERED || !canUndoLatestAction(date, periodDays)) return false;
+        boolean completedBefore = completedPeriod(date, periodDays, targetCount);
+        LocalDate anchor = scheduleAnchor(date);
+        int targetPeriod = Habit.periodIndex(anchor, date, periodDays);
+        for (int i = wateringDates.size() - 1; i >= 0; i--) {
+            LocalDate watered = parseDate(wateringDates.get(i), null);
+            if (watered != null && !watered.isBefore(anchor)
+                    && Habit.periodIndex(anchor, watered, periodDays) == targetPeriod) {
+                wateringDates.remove(i);
+                break;
+            }
+        }
+        if (completedBefore && !completedPeriod(date, periodDays, targetCount)) {
+            waterCount = Math.max(0, waterCount - 1);
+            if (status == Status.MATURE) {
+                status = Status.ACTIVE;
+                finishedOn = "";
+            }
+        }
+        lastWatered = "";
+        for (String raw : wateringDates) if (raw.compareTo(lastWatered) > 0) lastWatered = raw;
+        if (date.toString().equals(recoveredOn)) recoveredOn = "";
+        return true;
+    }
+
     /** Evaluates completed schedule periods. The planting period itself is a grace period. */
     boolean evaluateMisses(LocalDate today) {
         return evaluateMisses(today, 1, 1);
@@ -130,18 +171,18 @@ final class GardenTree {
 
     boolean evaluateMisses(LocalDate today, int periodDays, int targetCount) {
         if (status != Status.ACTIVE) return false;
-        LocalDate planted = parseDate(plantedOn, today);
-        int completedPeriods = Math.max(0, Habit.periodIndex(planted, today, periodDays));
+        LocalDate anchor = scheduleAnchor(today);
+        int completedPeriods = Math.max(0, Habit.periodIndex(anchor, today, periodDays));
         boolean changed = false;
 
         while (evaluatedPeriods < completedPeriods) {
             int period = evaluatedPeriods;
             evaluatedPeriods += 1;
-            LocalDate start = Habit.periodStart(planted, period, periodDays);
+            LocalDate start = Habit.periodStart(anchor, period, periodDays);
             evaluatedThrough = start.toString();
             changed = true;
             if (completedPeriod(start, periodDays, targetCount)) continue;
-            registerMiss(Habit.periodEnd(planted, period, periodDays));
+            registerMiss(Habit.periodEnd(anchor, period, periodDays));
             if (status == Status.WITHERED) break;
         }
         return changed;
@@ -156,15 +197,20 @@ final class GardenTree {
     }
 
     void markPeriodEvaluated(LocalDate day, int periodDays) {
-        LocalDate planted = parseDate(plantedOn, day);
-        evaluatedPeriods = Math.max(evaluatedPeriods, Habit.periodIndex(planted, day, periodDays) + 1);
+        LocalDate anchor = scheduleAnchor(day);
+        evaluatedPeriods = Math.max(evaluatedPeriods, Habit.periodIndex(anchor, day, periodDays) + 1);
         evaluatedThrough = day.toString();
     }
 
     void rebaseEvaluation(LocalDate date, int periodDays) {
-        LocalDate planted = parseDate(plantedOn, date);
-        evaluatedPeriods = Math.max(1, Habit.periodIndex(planted, date, periodDays));
+        restartSchedule(date);
+    }
+
+    void restartSchedule(LocalDate date) {
+        periodAnchorOn = date.toString();
+        evaluatedPeriods = 1;
         evaluatedThrough = date.toString();
+        recoveredOn = "";
     }
 
     private void registerMiss(LocalDate day) {
@@ -185,7 +231,7 @@ final class GardenTree {
         if (today.toString().equals(recoveredOn)) return Habit.Health.RECOVERING;
         if (completedPeriod(today, periodDays, targetCount)) return Habit.Health.HEALTHY;
         if (lastWatered == null || lastWatered.isEmpty()) return Habit.Health.NEW;
-        return missedInStage > 0 ? Habit.Health.DORMANT : Habit.Health.THIRSTY;
+        return missedInStage > 0 ? Habit.Health.DORMANT : Habit.Health.IN_PROGRESS;
     }
 
     JSONObject toJson() throws JSONException {
@@ -193,6 +239,7 @@ final class GardenTree {
         object.put("id", id);
         object.put("species", species);
         object.put("plantedOn", plantedOn);
+        object.put("periodAnchorOn", periodAnchorOn);
         object.put("waterCount", waterCount);
         object.put("missedInStage", missedInStage);
         object.put("evaluatedPeriods", evaluatedPeriods);
@@ -230,6 +277,7 @@ final class GardenTree {
                 object.optString("id", UUID.randomUUID().toString()),
                 object.has("species") ? object.optInt("species", fallbackSpecies) : fallbackSpecies,
                 plantedOn,
+                object.optString("periodAnchorOn", plantedOn),
                 waterCount,
                 object.optInt("missedInStage", 0),
                 recomputeEvaluatedPeriods
@@ -255,6 +303,7 @@ final class GardenTree {
         return new GardenTree(
                 UUID.randomUUID().toString(),
                 species,
+                plantedOn,
                 plantedOn,
                 waterCount,
                 0,

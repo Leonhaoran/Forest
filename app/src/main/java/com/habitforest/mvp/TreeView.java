@@ -4,6 +4,8 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
@@ -91,8 +93,16 @@ final class TreeView extends View {
         RectF destination = new RectF(left, top, left + size, top + size);
 
         imagePaint.setAlpha(alphaFor(health));
+        if (health == Habit.Health.WITHERED) {
+            ColorMatrix desaturate = new ColorMatrix();
+            desaturate.setSaturation(.18f);
+            imagePaint.setColorFilter(new ColorMatrixColorFilter(desaturate));
+        } else {
+            imagePaint.setColorFilter(null);
+        }
         canvas.drawBitmap(bitmap, null, destination, imagePaint);
         imagePaint.setAlpha(255);
+        imagePaint.setColorFilter(null);
         drawHealthCue(canvas, cx, ground, size, health);
     }
 
@@ -116,8 +126,8 @@ final class TreeView extends View {
         accentPaint.setTextSize(dp(17));
         accentPaint.setAlpha(255);
         switch (health) {
-            case THIRSTY:
-                canvas.drawText("💧", cx + size * .42f, ground - size * .62f, accentPaint);
+            case PAUSED:
+                canvas.drawText("💤", cx + size * .36f, ground - size * .66f, accentPaint);
                 break;
             case DORMANT:
                 canvas.drawText("💤", cx + size * .36f, ground - size * .66f, accentPaint);
@@ -135,9 +145,8 @@ final class TreeView extends View {
 
     private int alphaFor(Habit.Health health) {
         switch (health) {
-            case THIRSTY: return 215;
             case DORMANT: return 170;
-            case WITHERED: return 105;
+            case WITHERED: return 225;
             default: return 255;
         }
     }

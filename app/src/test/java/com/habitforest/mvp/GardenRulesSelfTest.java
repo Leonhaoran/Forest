@@ -11,6 +11,10 @@ public final class GardenRulesSelfTest {
         verifiesManualReplanting();
         verifiesMixedSpeciesGarden();
         verifiesFlexibleSchedules();
+        verifiesCurrentPeriodPresentationRules();
+        verifiesReminderConfigurationPersistence();
+        verifiesPauseStartsAFreshPeriod();
+        verifiesCurrentPeriodUndo();
         verifiesDeveloperSimulationHelpers();
         System.out.println("Garden rule self-test passed");
     }
@@ -131,6 +135,62 @@ public final class GardenRulesSelfTest {
 
         GardenTree legacy = GardenTree.fromLegacy(0, 1, "2026-01-01", "", java.util.List.of("2026-01-01"));
         check(legacy.evaluatedPeriods > 1, "legacy data should not accrue retroactive misses after migration");
+    }
+
+    private static void verifiesCurrentPeriodPresentationRules() {
+        Habit habit = new Habit("运动", 0, 7, 3);
+        LocalDate planted = LocalDate.now();
+        check(habit.currentPeriodStart(planted.plusDays(3)).equals(planted),
+                "current period should retain its planting-aligned start date");
+        check(habit.currentPeriodEnd(planted.plusDays(3)).equals(planted.plusDays(6)),
+                "seven-day period should end six days after it starts");
+        check(habit.health(planted) == Habit.Health.NEW,
+                "untouched active period should invite the first action without calling it a failure");
+        check(habit.water(planted), "partial period action should be accepted");
+        check(habit.health(planted) == Habit.Health.IN_PROGRESS,
+                "an unfinished open period should be presented as in progress, not thirsty");
+    }
+
+    private static void verifiesReminderConfigurationPersistence() {
+        Habit habit = new Habit("喝水", 0, 1, 8);
+        habit.setReminders(java.util.List.of("20:30", "08:00", "08:00", "invalid"), false);
+        check(habit.reminderTimes.equals(java.util.List.of("08:00", "20:30")),
+                "reminder times should be validated, deduplicated and sorted");
+        check(!habit.deadlineReminder, "deadline reminder preference should be configurable");
+    }
+
+    private static void verifiesPauseStartsAFreshPeriod() {
+        LocalDate today = LocalDate.now();
+        Habit habit = new Habit("运动", 0, 7, 3);
+        check(habit.water(today), "progress before a pause should be accepted");
+        check(habit.pauseUntil(today.plusDays(5), today), "active habit should be pausable");
+        check(habit.isPaused(today.plusDays(3)), "pause should include its end date");
+        check(!habit.water(today.plusDays(3)), "watering should be disabled during a pause");
+        check(!habit.evaluate(today.plusDays(5)), "pause should not accrue misses");
+        check(habit.evaluate(today.plusDays(6)), "expired pause should resume the schedule");
+        check(!habit.isPaused(today.plusDays(6)), "habit should leave paused state after the end date");
+        check(habit.currentPeriodStart(today.plusDays(6)).equals(today.plusDays(6)),
+                "resume should begin a fresh period");
+        check(habit.periodProgress(today.plusDays(6)) == 0,
+                "actions from before the pause must not count in the fresh period");
+    }
+
+    private static void verifiesCurrentPeriodUndo() {
+        LocalDate today = LocalDate.now();
+        Habit partial = new Habit("喝水", 0, 1, 2);
+        check(partial.water(today) && partial.water(today), "two actions should complete the period");
+        check(partial.currentTreeWaterCount() == 1, "completed period should grow once");
+        check(partial.undoLatestAction(today), "latest current-period action should be undoable");
+        check(partial.periodProgress(today) == 1 && partial.currentTreeWaterCount() == 0,
+                "undo should reverse both progress and growth when target is no longer met");
+
+        Habit mature = new Habit("阅读", 0, 1, 1);
+        for (int day = 0; day < 30; day++) check(mature.water(today.plusDays(day)), "maturity setup should water");
+        LocalDate finalDay = today.plusDays(29);
+        check(!mature.hasActiveTree(), "tree should be mature before undo");
+        check(mature.undoLatestAction(finalDay), "the action that caused maturity should be undoable");
+        check(mature.hasActiveTree() && mature.currentTreeWaterCount() == 29,
+                "undoing maturity should restore the active tree at 29 cycles");
     }
 
     private static GardenTree treeWithWaterings(LocalDate start, int count) {
