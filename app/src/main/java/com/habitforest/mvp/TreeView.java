@@ -43,16 +43,30 @@ final class TreeView extends View {
     private static final SparseArray<Bitmap> TREE_BITMAPS = new SparseArray<>();
     private final Paint accentPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint imagePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-    private Habit habit;
+    private int species;
+    private int stage;
+    private Habit.Health health;
 
     TreeView(Context context, Habit habit) {
         super(context);
-        this.habit = habit;
+        setHabit(habit);
+        setMinimumHeight(dp(150));
+    }
+
+    TreeView(Context context, int species, int stage, Habit.Health health) {
+        super(context);
+        setTree(species, stage, health);
         setMinimumHeight(dp(150));
     }
 
     void setHabit(Habit habit) {
-        this.habit = habit;
+        setTree(habit.displaySpecies(), habit.stage(), habit.health());
+    }
+
+    void setTree(int species, int stage, Habit.Health health) {
+        this.species = species;
+        this.stage = stage;
+        this.health = health;
         invalidate();
     }
 
@@ -63,9 +77,7 @@ final class TreeView extends View {
         float height = getHeight();
         float cx = width / 2f;
         float ground = height - dp(18);
-        int stage = habit.stage();
-        Habit.Health health = habit.health();
-        drawStage(canvas, cx, ground, width, height, habit.species, stage, health);
+        drawStage(canvas, cx, ground, width, height, species, stage, health);
     }
 
     private void drawStage(Canvas canvas, float cx, float ground, float width, float height,

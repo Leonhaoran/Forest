@@ -10,12 +10,17 @@ import java.util.ArrayList;
 import java.util.List;
 
 final class HabitStore {
-    private static final String PREFS = "habit_forest_data";
+    static final String NORMAL_PREFS = "habit_forest_data";
+    static final String DEVELOPER_PREFS = "habit_forest_developer_data";
     private static final String KEY = "habits";
     private final SharedPreferences preferences;
 
     HabitStore(Context context) {
-        preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        this(context, NORMAL_PREFS);
+    }
+
+    HabitStore(Context context, String preferencesName) {
+        preferences = context.getSharedPreferences(preferencesName, Context.MODE_PRIVATE);
     }
 
     List<Habit> load() {
@@ -41,5 +46,9 @@ final class HabitStore {
             } catch (Exception ignored) { }
         }
         preferences.edit().putString(KEY, array.toString()).apply();
+    }
+
+    void clear() {
+        preferences.edit().remove(KEY).apply();
     }
 }
