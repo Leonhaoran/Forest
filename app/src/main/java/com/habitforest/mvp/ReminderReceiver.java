@@ -32,9 +32,18 @@ public final class ReminderReceiver extends BroadcastReceiver {
         Habit target = null;
         for (Habit habit : habits) if (habit.id.equals(habitId)) { target = habit; break; }
         if (target != null && target.hasActiveTree() && !target.isPaused(today)
-                && !target.wateredOn(today) && !ReminderScheduler.TYPE_RESUME.equals(type)) {
+                && !target.isWaitingForPeriodStart(today) && !target.wateredOn(today)
+                && !ReminderScheduler.TYPE_RESUME.equals(type)) {
             int remaining = Math.max(0, target.targetCount - target.periodProgress(today));
-            if (ReminderScheduler.TYPE_DEADLINE.equals(type)) {
+            if (target.mode == Habit.Mode.DESERT) {
+                if (ReminderScheduler.TYPE_DEADLINE.equals(type)) {
+                    notify(context, target, "干燥周期即将完成",
+                            "“" + target.name + "”今天截止，继续保持不浇水即可让植物成长。", 1);
+                } else {
+                    notify(context, target, "继续保持干燥",
+                            "“" + target.name + "”状态良好，无需浇水。", 0);
+                }
+            } else if (ReminderScheduler.TYPE_DEADLINE.equals(type)) {
                 notify(context, target, "周期即将结束",
                         "“" + target.name + "”今天截止，还差 " + remaining + " 次完成。", 1);
             } else {
@@ -52,7 +61,7 @@ public final class ReminderReceiver extends BroadcastReceiver {
         if (manager == null || !manager.areNotificationsEnabled()) return;
         NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID, "习惯提醒", NotificationManager.IMPORTANCE_DEFAULT);
-        channel.setDescription("浇水时间与周期截止提醒");
+        channel.setDescription("习惯照顾与周期截止提醒");
         manager.createNotificationChannel(channel);
 
         Intent open = new Intent(context, MainActivity.class);

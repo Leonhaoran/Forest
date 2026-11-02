@@ -15,6 +15,8 @@ public final class GardenRulesSelfTest {
         verifiesReminderConfigurationPersistence();
         verifiesPauseStartsAFreshPeriod();
         verifiesCurrentPeriodUndo();
+        verifiesEarlyPeriodAdvance();
+        verifiesDesertModeRules();
         verifiesDeveloperSimulationHelpers();
         System.out.println("Garden rule self-test passed");
     }
@@ -191,6 +193,96 @@ public final class GardenRulesSelfTest {
         check(mature.undoLatestAction(finalDay), "the action that caused maturity should be undoable");
         check(mature.hasActiveTree() && mature.currentTreeWaterCount() == 29,
                 "undoing maturity should restore the active tree at 29 cycles");
+    }
+
+    private static void verifiesEarlyPeriodAdvance() {
+        LocalDate today = LocalDate.now();
+        Habit weekly = new Habit("整理房间", 0, 7, 3);
+        check(weekly.water(today) && weekly.water(today) && weekly.water(today),
+                "weekly setup should complete the current period");
+        check(weekly.canAdvanceCompletedPeriod(today),
+                "a completed multi-day period should allow an early advance");
+        check(weekly.advanceCompletedPeriod(today), "early advance should succeed");
+        check(weekly.periodProgress(today) == 0,
+                "same-day actions from the completed period must not leak into the new period");
+        check(weekly.isWaitingForPeriodStart(today),
+                "an early-advanced period should wait through the rest of today");
+        check(weekly.currentPeriodStart(today).equals(today.plusDays(1))
+                        && weekly.currentPeriodEnd(today).equals(today.plusDays(7)),
+                "the advanced period should start tomorrow with a full schedule window");
+        check(weekly.nextPeriodStart(today).equals(today.plusDays(1)),
+                "reminders should target the scheduled start instead of skipping a period");
+        check(!weekly.water(today), "the advanced period must reject progress before tomorrow");
+        LocalDate tomorrow = today.plusDays(1);
+        check(weekly.water(tomorrow) && weekly.water(tomorrow) && weekly.water(tomorrow),
+                "the advanced period should accept progress after it starts");
+        check(weekly.canAdvanceCompletedPeriod(tomorrow) && weekly.advanceCompletedPeriod(tomorrow),
+                "a later completed period may be advanced without an artificial daily-history limit");
+
+        Habit missedAfterAdvance = new Habit("每周整理", 0, 7, 1);
+        check(missedAfterAdvance.water(today), "advance miss setup should complete a period");
+        check(missedAfterAdvance.advanceCompletedPeriod(today), "advance miss setup should advance");
+        check(missedAfterAdvance.evaluate(today.plusDays(8)),
+                "the first intentionally advanced period must be evaluated at its deadline");
+        check(!missedAfterAdvance.hasActiveTree(),
+                "an unfinished advanced period should obey the current stage miss limit");
+
+        Habit finalDay = new Habit("周期末整理", 0, 7, 1);
+        LocalDate lastDay = today.plusDays(6);
+        check(finalDay.water(lastDay), "final-day setup should complete its period");
+        check(!finalDay.canAdvanceCompletedPeriod(lastDay),
+                "an early-advance action is redundant and must be hidden on the final day");
+
+        Habit daily = new Habit("阅读", 0, 1, 1);
+        check(daily.water(today), "daily setup should complete its period");
+        check(!daily.canAdvanceCompletedPeriod(today) && !daily.advanceCompletedPeriod(today),
+                "daily habits must not expose early period advance");
+    }
+
+    private static void verifiesDesertModeRules() {
+        LocalDate today = LocalDate.now();
+        Habit dry = new Habit("不喝奶茶", 2, 3, 1, Habit.Mode.DESERT);
+        check(dry.mode == Habit.Mode.DESERT, "desert mode should be stored on the habit");
+        check(dry.health(today) == Habit.Health.DRY, "an untouched desert period should stay dry");
+        check(!dry.evaluate(today.plusDays(2)), "an open desert period must not grow early");
+        check(dry.currentTreeWaterCount() == 0, "desert growth waits for the full period");
+        check(dry.evaluate(today.plusDays(3)), "a fully dry period should be evaluated");
+        check(dry.currentTreeWaterCount() == 1 && dry.stage() == 1,
+                "a fully dry desert period should grow the plant once");
+        check(dry.water(today.plusDays(3)), "the next desert period should accept a watering record");
+        check(dry.undoLatestAction(today.plusDays(3)), "the next-period watering should be undoable");
+        check(dry.currentTreeWaterCount() == 1,
+                "undoing a desert watering must not remove growth earned by earlier dry periods");
+        check(!dry.canAdvanceCompletedPeriod(today.plusDays(3)),
+                "desert periods cannot be advanced before their no-water result is known");
+
+        Habit flooded = new Habit("不熬夜", 0, 2, 1, Habit.Mode.DESERT);
+        check(flooded.water(today), "desert watering should record the failed-period event");
+        check(!flooded.water(today.plusDays(1)), "one watering record is enough for a desert period");
+        check(flooded.health(today) == Habit.Health.FLOODED, "watered desert periods should show flooded state");
+        check(flooded.undoLatestAction(today), "an accidental desert watering should be undoable");
+        check(flooded.health(today) == Habit.Health.DRY, "undo should restore the dry state");
+        check(flooded.water(today), "watering can be recorded again after undo");
+        check(flooded.evaluate(today.plusDays(2)), "the flooded period should be evaluated at its end");
+        check(!flooded.hasActiveTree(), "a first-stage flooded period should permanently wither");
+
+        Habit sweets = new Habit("少吃甜食", 1, 1, 3, Habit.Mode.DESERT);
+        check(sweets.water(today) && sweets.water(today),
+                "a threshold of three should allow the first two desert watering records");
+        check(!sweets.wateredOn(today) && sweets.health(today) == Habit.Health.DAMP,
+                "watering below the threshold should keep the desert period safe");
+        check(sweets.evaluate(today.plusDays(1)) && sweets.currentTreeWaterCount() == 1,
+                "a desert period below its watering threshold should grow once");
+
+        Habit exceeded = new Habit("甜食上限", 1, 1, 3, Habit.Mode.DESERT);
+        check(exceeded.water(today) && exceeded.water(today) && exceeded.water(today),
+                "the configured threshold action should still be recorded");
+        check(exceeded.wateredOn(today) && exceeded.health(today) == Habit.Health.FLOODED,
+                "the third watering should mark a threshold-three period as failed");
+        check(!exceeded.water(today), "watering above the failure threshold should be rejected");
+        check(exceeded.evaluate(today.plusDays(1)) && !exceeded.hasActiveTree(),
+                "a threshold-reaching first-stage period should wither at settlement");
+
     }
 
     private static GardenTree treeWithWaterings(LocalDate start, int count) {

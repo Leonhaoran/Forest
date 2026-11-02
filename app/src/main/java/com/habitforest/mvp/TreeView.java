@@ -42,12 +42,21 @@ final class TreeView extends View {
                     R.drawable.palm_stage_6
             }
     };
+    private static final int[][] DESERT_STAGES = {
+            {R.drawable.cactus_stage_1, R.drawable.cactus_stage_2, R.drawable.cactus_stage_3,
+                    R.drawable.cactus_stage_4, R.drawable.cactus_stage_5, R.drawable.cactus_stage_6},
+            {R.drawable.succulent_stage_1, R.drawable.succulent_stage_2, R.drawable.succulent_stage_3,
+                    R.drawable.succulent_stage_4, R.drawable.succulent_stage_5, R.drawable.succulent_stage_6},
+            {R.drawable.aloe_stage_1, R.drawable.aloe_stage_2, R.drawable.aloe_stage_3,
+                    R.drawable.aloe_stage_4, R.drawable.aloe_stage_5, R.drawable.aloe_stage_6}
+    };
     private static final SparseArray<Bitmap> TREE_BITMAPS = new SparseArray<>();
     private final Paint accentPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint imagePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private int species;
     private int stage;
     private Habit.Health health;
+    private Habit.Mode mode = Habit.Mode.FOREST;
 
     TreeView(Context context, Habit habit) {
         super(context);
@@ -56,19 +65,28 @@ final class TreeView extends View {
     }
 
     TreeView(Context context, int species, int stage, Habit.Health health) {
+        this(context, species, stage, health, Habit.Mode.FOREST);
+    }
+
+    TreeView(Context context, int species, int stage, Habit.Health health, Habit.Mode mode) {
         super(context);
-        setTree(species, stage, health);
+        setTree(species, stage, health, mode);
         setMinimumHeight(dp(150));
     }
 
     void setHabit(Habit habit) {
-        setTree(habit.displaySpecies(), habit.stage(), habit.health());
+        setTree(habit.displaySpecies(), habit.stage(), habit.health(), habit.mode);
     }
 
     void setTree(int species, int stage, Habit.Health health) {
+        setTree(species, stage, health, mode);
+    }
+
+    void setTree(int species, int stage, Habit.Health health, Habit.Mode mode) {
         this.species = species;
         this.stage = stage;
         this.health = health;
+        this.mode = mode == null ? Habit.Mode.FOREST : mode;
         invalidate();
     }
 
@@ -84,7 +102,7 @@ final class TreeView extends View {
 
     private void drawStage(Canvas canvas, float cx, float ground, float width, float height,
                            int species, int stage, Habit.Health health) {
-        Bitmap bitmap = stageBitmap(species, stage);
+        Bitmap bitmap = stageBitmap(species, stage, mode);
         if (bitmap == null) return;
 
         float size = Math.min(width * .96f, height * .96f);
@@ -106,10 +124,11 @@ final class TreeView extends View {
         drawHealthCue(canvas, cx, ground, size, health);
     }
 
-    private Bitmap stageBitmap(int species, int stage) {
-        int safeSpecies = Math.max(0, Math.min(TREE_STAGES.length - 1, species));
-        int safeStage = Math.max(0, Math.min(TREE_STAGES[safeSpecies].length - 1, stage));
-        int resourceId = TREE_STAGES[safeSpecies][safeStage];
+    private Bitmap stageBitmap(int species, int stage, Habit.Mode mode) {
+        int[][] stages = mode == Habit.Mode.DESERT ? DESERT_STAGES : TREE_STAGES;
+        int safeSpecies = Math.max(0, Math.min(stages.length - 1, species));
+        int safeStage = Math.max(0, Math.min(stages[safeSpecies].length - 1, stage));
+        int resourceId = stages[safeSpecies][safeStage];
         Bitmap cached = TREE_BITMAPS.get(resourceId);
         if (cached != null && !cached.isRecycled()) return cached;
 

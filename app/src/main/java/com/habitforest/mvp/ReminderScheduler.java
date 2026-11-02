@@ -49,7 +49,7 @@ final class ReminderScheduler {
                 scheduled.add(key);
                 continue;
             }
-            boolean completed = habit.wateredOn(today);
+            boolean completed = habit.wateredOn(today) || habit.isWaitingForPeriodStart(today);
             for (String raw : habit.reminderTimes) {
                 try {
                     LocalTime time = LocalTime.parse(raw);

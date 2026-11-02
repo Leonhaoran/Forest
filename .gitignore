@@ -5,6 +5,10 @@ local.properties
 .icon-preview/
 *.iml
 *.apk
+*.jks
+*.keystore
+keystore.properties
+signing/
 captures/
 .externalNativeBuild/
 .cxx/

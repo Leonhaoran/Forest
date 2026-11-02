@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.UUID;
 
 final class Habit {
+    enum Mode { FOREST, DESERT }
     /** Six visual stages reached after 0, 1, 4, 9, 16 and 30 successful check-ins. */
     static final int[] STAGE_THRESHOLDS = {0, 1, 4, 9, 16, 30};
     /** Permanent-withering thresholds for the five growing stages. */
@@ -22,6 +23,7 @@ final class Habit {
     int species;
     int periodDays;
     int targetCount;
+    final Mode mode;
     final List<String> reminderTimes;
     boolean deadlineReminder;
     String pausedUntil;
@@ -37,13 +39,17 @@ final class Habit {
     }
 
     Habit(String name, int species, int periodDays, int targetCount) {
+        this(name, species, periodDays, targetCount, Mode.FOREST);
+    }
+
+    Habit(String name, int species, int periodDays, int targetCount, Mode mode) {
         this(UUID.randomUUID().toString(), name, species, periodDays, targetCount,
-                new ArrayList<>(), true, "", new ArrayList<>(), new ArrayList<>());
+                mode, new ArrayList<>(), true, "", new ArrayList<>(), new ArrayList<>());
         plantNewTree(species, LocalDate.now());
     }
 
     private Habit(String id, String name, int species, int periodDays, int targetCount,
-                  List<String> reminderTimes, boolean deadlineReminder, String pausedUntil,
+                  Mode mode, List<String> reminderTimes, boolean deadlineReminder, String pausedUntil,
                   List<String> wateringDates,
                   List<GardenTree> trees) {
         this.id = id;
@@ -51,6 +57,7 @@ final class Habit {
         this.species = species;
         this.periodDays = clampPeriodDays(periodDays);
         this.targetCount = clampTargetCount(targetCount);
+        this.mode = mode == null ? Mode.FOREST : mode;
         this.reminderTimes = reminderTimes;
         this.deadlineReminder = deadlineReminder;
         this.pausedUntil = pausedUntil == null ? "" : pausedUntil;
@@ -87,6 +94,7 @@ final class Habit {
         species = Math.max(0, Math.min(2, selectedSpecies));
         pausedUntil = "";
         trees.add(new GardenTree(species, plantedDate));
+        if (mode == Mode.DESERT) trees.get(trees.size() - 1).evaluatedPeriods = 0;
         return true;
     }
 
@@ -96,11 +104,13 @@ final class Habit {
         boolean changed = false;
         LocalDate until = pausedUntilDate();
         if (until != null && today.isAfter(until)) {
-            active.restartSchedule(until.plusDays(1));
+            restartSchedule(active, until.plusDays(1));
             pausedUntil = "";
             changed = true;
         }
-        return active.evaluateMisses(today, periodDays, targetCount) || changed;
+        return (mode == Mode.DESERT
+                ? active.evaluateDesertPeriods(today, periodDays, targetCount)
+                : active.evaluateMisses(today, periodDays, targetCount)) || changed;
     }
 
     boolean isPaused(LocalDate date) {
@@ -118,7 +128,7 @@ final class Habit {
         GardenTree active = activeTree();
         if (active == null || pausedUntil.isEmpty()) return false;
         pausedUntil = "";
-        active.restartSchedule(date);
+        restartSchedule(active, date);
         return true;
     }
 
@@ -132,7 +142,9 @@ final class Habit {
 
     boolean wateredOn(LocalDate date) {
         GardenTree active = activeTree();
-        return active != null && active.completedPeriod(date, periodDays, targetCount);
+        return active != null && (mode == Mode.DESERT
+                ? active.actionsInPeriod(date, periodDays) >= targetCount
+                : active.completedPeriod(date, periodDays, targetCount));
     }
 
     boolean water() {
@@ -141,10 +153,34 @@ final class Habit {
 
     boolean water(LocalDate date) {
         GardenTree active = activeTree();
-        if (active == null || isPaused(date) || wateredOn(date)) return false;
-        if (!active.water(date, periodDays, targetCount)) return false;
+        if (active == null || isPaused(date) || isWaitingForPeriodStart(date) || wateredOn(date)) return false;
+        boolean recorded = mode == Mode.DESERT
+                ? active.flood(date, periodDays, targetCount)
+                : active.water(date, periodDays, targetCount);
+        if (!recorded) return false;
         wateringDates.add(date.toString());
         return true;
+    }
+
+    boolean canAdvanceCompletedPeriod(LocalDate date) {
+        GardenTree active = activeTree();
+        return periodDays > 1
+                && mode == Mode.FOREST
+                && active != null
+                && !isPaused(date)
+                && active.completedPeriod(date, periodDays, targetCount)
+                && currentPeriodEnd(date).isAfter(date);
+    }
+
+    boolean advanceCompletedPeriod(LocalDate date) {
+        if (!canAdvanceCompletedPeriod(date)) return false;
+        activeTree().advanceCompletedPeriod(date.plusDays(1));
+        return true;
+    }
+
+    boolean isWaitingForPeriodStart(LocalDate date) {
+        GardenTree active = activeTree();
+        return active != null && active.waitingForScheduledStart(date);
     }
 
     boolean simulateMiss(LocalDate date) {
@@ -155,6 +191,7 @@ final class Habit {
     boolean simulateSuccess(LocalDate date) {
         GardenTree active = activeTree();
         if (active == null) return false;
+        if (mode == Mode.DESERT) return active.simulateDesertSuccess(date);
         boolean changed = false;
         while (activeTree() != null && periodProgress(date) < targetCount) {
             if (!water(date)) break;
@@ -171,7 +208,10 @@ final class Habit {
         periodDays = nextDays;
         targetCount = nextTarget;
         GardenTree active = activeTree();
-        if (active != null) active.rebaseEvaluation(date, periodDays);
+        if (active != null) {
+            active.rebaseEvaluation(date, periodDays);
+            if (mode == Mode.DESERT) active.evaluatedPeriods = 0;
+        }
     }
 
     void setReminders(List<String> times, boolean deadlineEnabled) {
@@ -193,6 +233,7 @@ final class Habit {
     LocalDate nextPeriodStart(LocalDate date) {
         GardenTree active = activeTree();
         LocalDate anchor = active == null ? date : active.scheduleAnchor(date);
+        if (date.isBefore(anchor)) return anchor;
         return periodStart(anchor, periodIndex(anchor, date, periodDays) + 1, periodDays);
     }
 
@@ -217,7 +258,9 @@ final class Habit {
     boolean undoLatestAction(LocalDate date) {
         GardenTree tree = activeTree();
         if (tree == null && latestTree() != null && latestTree().status == GardenTree.Status.MATURE) tree = latestTree();
-        if (tree == null || !tree.undoLatestAction(date, periodDays, targetCount)) return false;
+        if (tree == null || !(mode == Mode.DESERT
+                ? tree.undoLatestFlood(date, periodDays)
+                : tree.undoLatestAction(date, periodDays, targetCount))) return false;
         LocalDate anchor = tree.scheduleAnchor(date);
         int targetPeriod = periodIndex(anchor, date, periodDays);
         for (int i = wateringDates.size() - 1; i >= 0; i--) {
@@ -236,7 +279,9 @@ final class Habit {
         if (active == null) return false;
         for (String wateringDate : active.wateringDates) wateringDates.remove(wateringDate);
         trees.remove(active);
-        trees.add(new GardenTree(active.species, date));
+        GardenTree replacement = new GardenTree(active.species, date);
+        if (mode == Mode.DESERT) replacement.evaluatedPeriods = 0;
+        trees.add(replacement);
         pausedUntil = "";
         return true;
     }
@@ -283,6 +328,11 @@ final class Habit {
         GardenTree display = displayTree();
         if (display == null) return Health.NEW;
         if (isPaused(date)) return Health.PAUSED;
+        if (isWaitingForPeriodStart(date)) return Health.WAITING;
+        if (mode == Mode.DESERT && display.status == GardenTree.Status.ACTIVE) {
+            int actions = display.actionsInPeriod(date, periodDays);
+            return actions >= targetCount ? Health.FLOODED : actions > 0 ? Health.DAMP : Health.DRY;
+        }
         return display.health(date, periodDays, targetCount);
     }
 
@@ -309,12 +359,13 @@ final class Habit {
 
     JSONObject toJson() throws JSONException {
         JSONObject object = new JSONObject();
-        object.put("schemaVersion", 7);
+        object.put("schemaVersion", 9);
         object.put("id", id);
         object.put("name", name);
         object.put("species", species);
         object.put("periodDays", periodDays);
         object.put("targetCount", targetCount);
+        object.put("mode", mode.name());
         JSONArray reminders = new JSONArray();
         for (String time : reminderTimes) reminders.put(time);
         object.put("reminderTimes", reminders);
@@ -336,6 +387,9 @@ final class Habit {
                 ? object.optInt("periodDays", 1)
                 : legacyPeriodDays(object.optString("frequency", "DAILY"));
         int targetCount = object.optInt("targetCount", 1);
+        Mode mode;
+        try { mode = Mode.valueOf(object.optString("mode", Mode.FOREST.name())); }
+        catch (Exception ignored) { mode = Mode.FOREST; }
         List<String> reminders = readDates(object.optJSONArray("reminderTimes"));
         reminders.removeIf(time -> !time.matches("(?:[01]\\d|2[0-3]):[0-5]\\d"));
         Collections.sort(reminders);
@@ -367,6 +421,7 @@ final class Habit {
                 trees.isEmpty() ? legacySpecies : trees.get(trees.size() - 1).species,
                 periodDays,
                 targetCount,
+                mode,
                 reminders,
                 deadlineReminder,
                 object.optString("pausedUntil", ""),
@@ -391,7 +446,11 @@ final class Habit {
 
     enum Health {
         NEW("等待第一次浇水"),
+        DRY("保持干燥"),
+        DAMP("仍在安全范围"),
+        FLOODED("本周期已浇水"),
         PAUSED("休息中"),
+        WAITING("明天开始"),
         IN_PROGRESS("本周期进行中"),
         HEALTHY("本周期已完成"),
         DORMANT("休眠"),
@@ -438,5 +497,10 @@ final class Habit {
         } catch (Exception ignored) {
             return fallback;
         }
+    }
+
+    private void restartSchedule(GardenTree tree, LocalDate date) {
+        if (mode == Mode.DESERT) tree.restartDesertSchedule(date);
+        else tree.restartSchedule(date);
     }
 }
