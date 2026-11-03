@@ -165,10 +165,11 @@ final class Habit {
     boolean canAdvanceCompletedPeriod(LocalDate date) {
         GardenTree active = activeTree();
         return periodDays > 1
-                && mode == Mode.FOREST
                 && active != null
                 && !isPaused(date)
-                && active.completedPeriod(date, periodDays, targetCount)
+                && (mode == Mode.FOREST
+                    ? active.completedPeriod(date, periodDays, targetCount)
+                    : active.actionsInPeriod(date, periodDays) >= targetCount)
                 && currentPeriodEnd(date).isAfter(date);
     }
 
@@ -252,14 +253,18 @@ final class Habit {
     boolean canUndoLatestAction(LocalDate date) {
         GardenTree tree = activeTree();
         if (tree == null && latestTree() != null && latestTree().status == GardenTree.Status.MATURE) tree = latestTree();
+        if (tree == null && mode == Mode.DESERT && latestTree() != null
+                && latestTree().status == GardenTree.Status.WITHERED) tree = latestTree();
         return tree != null && tree.canUndoLatestAction(date, periodDays);
     }
 
     boolean undoLatestAction(LocalDate date) {
         GardenTree tree = activeTree();
         if (tree == null && latestTree() != null && latestTree().status == GardenTree.Status.MATURE) tree = latestTree();
+        if (tree == null && mode == Mode.DESERT && latestTree() != null
+                && latestTree().status == GardenTree.Status.WITHERED) tree = latestTree();
         if (tree == null || !(mode == Mode.DESERT
-                ? tree.undoLatestFlood(date, periodDays)
+                ? tree.undoLatestFlood(date, periodDays, targetCount)
                 : tree.undoLatestAction(date, periodDays, targetCount))) return false;
         LocalDate anchor = tree.scheduleAnchor(date);
         int targetPeriod = periodIndex(anchor, date, periodDays);
@@ -448,7 +453,7 @@ final class Habit {
         NEW("等待第一次浇水"),
         DRY("保持干燥"),
         DAMP("仍在安全范围"),
-        FLOODED("本周期已浇水"),
+        FLOODED("本周期已失败"),
         PAUSED("休息中"),
         WAITING("明天开始"),
         IN_PROGRESS("本周期进行中"),

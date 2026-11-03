@@ -258,13 +258,14 @@ public final class GardenRulesSelfTest {
 
         Habit flooded = new Habit("不熬夜", 0, 2, 1, Habit.Mode.DESERT);
         check(flooded.water(today), "desert watering should record the failed-period event");
+        check(!flooded.hasActiveTree(), "a first-stage desert failure should wither immediately");
         check(!flooded.water(today.plusDays(1)), "one watering record is enough for a desert period");
-        check(flooded.health(today) == Habit.Health.FLOODED, "watered desert periods should show flooded state");
+        check(flooded.health(today) == Habit.Health.WITHERED, "immediate fatal failure should show withered state");
         check(flooded.undoLatestAction(today), "an accidental desert watering should be undoable");
-        check(flooded.health(today) == Habit.Health.DRY, "undo should restore the dry state");
+        check(flooded.hasActiveTree() && flooded.health(today) == Habit.Health.DRY,
+                "undo should revive the plant and restore the dry state");
         check(flooded.water(today), "watering can be recorded again after undo");
-        check(flooded.evaluate(today.plusDays(2)), "the flooded period should be evaluated at its end");
-        check(!flooded.hasActiveTree(), "a first-stage flooded period should permanently wither");
+        check(!flooded.hasActiveTree(), "repeated fatal failure should again wither immediately");
 
         Habit sweets = new Habit("少吃甜食", 1, 1, 3, Habit.Mode.DESERT);
         check(sweets.water(today) && sweets.water(today),
@@ -277,11 +278,30 @@ public final class GardenRulesSelfTest {
         Habit exceeded = new Habit("甜食上限", 1, 1, 3, Habit.Mode.DESERT);
         check(exceeded.water(today) && exceeded.water(today) && exceeded.water(today),
                 "the configured threshold action should still be recorded");
-        check(exceeded.wateredOn(today) && exceeded.health(today) == Habit.Health.FLOODED,
-                "the third watering should mark a threshold-three period as failed");
+        check(!exceeded.hasActiveTree() && exceeded.health(today) == Habit.Health.WITHERED,
+                "the third watering should immediately wither a first-stage threshold-three plant");
         check(!exceeded.water(today), "watering above the failure threshold should be rejected");
-        check(exceeded.evaluate(today.plusDays(1)) && !exceeded.hasActiveTree(),
-                "a threshold-reaching first-stage period should wither at settlement");
+
+        Habit tolerant = new Habit("成长后的沙漠植物", 1, 7, 1, Habit.Mode.DESERT);
+        for (int i = 0; i < 4; i++) check(tolerant.simulateSuccess(today.plusDays(i)), "tolerant-stage setup should grow");
+        LocalDate failureDay = today.plusDays(4);
+        check(tolerant.water(failureDay), "a later-stage desert failure should be recorded immediately");
+        check(tolerant.hasActiveTree() && tolerant.currentMisses() == 1
+                        && tolerant.health(failureDay) == Habit.Health.FLOODED,
+                "a tolerated immediate failure should not incorrectly kill the plant");
+        check(tolerant.canAdvanceCompletedPeriod(failureDay),
+                "a tolerated failed multi-day desert period should allow early advance");
+        check(tolerant.advanceCompletedPeriod(failureDay) && tolerant.isWaitingForPeriodStart(failureDay),
+                "an advanced failed desert period should wait until tomorrow");
+        check(!tolerant.water(failureDay),
+                "an advanced desert period must reject same-day actions to prevent repeated failures");
+
+        Habit desertLastDay = new Habit("周期末失败", 1, 7, 1, Habit.Mode.DESERT);
+        for (int i = 0; i < 4; i++) check(desertLastDay.simulateSuccess(today.plusDays(i)), "last-day setup should grow");
+        LocalDate desertFinalDay = today.plusDays(6);
+        check(desertLastDay.water(desertFinalDay), "last-day desert failure should be recorded");
+        check(desertLastDay.hasActiveTree() && !desertLastDay.canAdvanceCompletedPeriod(desertFinalDay),
+                "a failed desert period on its final day must not expose redundant early advance");
 
     }
 

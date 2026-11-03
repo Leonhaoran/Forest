@@ -921,7 +921,7 @@ public final class MainActivity extends Activity {
         int nextCount = habit.periodProgress(dateFor(habit)) + 1;
         boolean reachesFailure = nextCount >= habit.targetCount;
         TextView message = text(reachesFailure
-                ? "这将是本周期第 " + nextCount + " 次浇水，达到设置的失败上限，周期结束时会记为一次失败。"
+                ? "这将是本周期第 " + nextCount + " 次浇水，达到设置的失败上限后会立即判定失败。"
                 : "记录后本周期为 " + nextCount + " / " + habit.targetCount + " 次，尚未达到失败上限。",
                 13, MUTED, false);
         message.setGravity(Gravity.CENTER);
@@ -1036,9 +1036,15 @@ public final class MainActivity extends Activity {
         bar.setPadding(dp(16), 0, dp(8), 0);
         bar.setBackground(rounded(Color.rgb(47, 68, 55), 16));
         bar.setElevation(dp(10));
-        bar.addView(text(habit.mode == Habit.Mode.DESERT
-                        ? "已记录浇水 " + habit.periodProgress(date) + " / " + habit.targetCount
-                        : "已完成一次浇水",
+        GardenTree undoTree = habit.activeTree() != null ? habit.activeTree() : habit.latestTree();
+        int desertProgress = undoTree == null ? 0 : undoTree.actionsInPeriod(date, habit.periodDays);
+        boolean desertWithered = habit.mode == Habit.Mode.DESERT && undoTree != null
+                && undoTree.status == GardenTree.Status.WITHERED;
+        String undoMessage = habit.mode != Habit.Mode.DESERT ? "已完成一次浇水"
+                : desertWithered ? "已达到浇水上限，植物已经枯萎"
+                : desertProgress >= habit.targetCount ? "已达到浇水上限，本周期失败"
+                : "已记录浇水 " + desertProgress + " / " + habit.targetCount;
+        bar.addView(text(undoMessage,
                 13, Color.WHITE, true), new LinearLayout.LayoutParams(0, -2, 1));
         Button undo = new Button(this);
         undo.setText("撤销");
@@ -1053,7 +1059,9 @@ public final class MainActivity extends Activity {
                 persistHabits();
                 removeUndoWaterBar();
                 render();
-                Toast.makeText(this, habit.mode == Habit.Mode.DESERT ? "已撤销最近一次浇水记录" : "已撤销本周期最近一次浇水", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, habit.mode == Habit.Mode.DESERT
+                        ? (desertWithered ? "已撤销浇水，植物恢复" : "已撤销最近一次浇水记录")
+                        : "已撤销本周期最近一次浇水", Toast.LENGTH_SHORT).show();
             }
         });
         bar.addView(undo, new LinearLayout.LayoutParams(dp(72), dp(46)));
@@ -1106,7 +1114,7 @@ public final class MainActivity extends Activity {
 
     private String desertWaterButtonLabel(Habit habit, LocalDate date, boolean detail) {
         int current = habit.periodProgress(date);
-        if (current >= habit.targetCount) return "本周期已达浇水上限 · 将判定失败";
+        if (current >= habit.targetCount) return "本周期已达浇水上限 · 已判定失败";
         String prefix = detail ? "记录一次浇水" : "记录浇水";
         return prefix + "  " + current + " / " + habit.targetCount;
     }
@@ -1142,19 +1150,24 @@ public final class MainActivity extends Activity {
     }
 
     private void updateDesertCycleProgressInPlace(Habit habit, LocalDate date, int current) {
+        boolean waiting = habit.isWaitingForPeriodStart(date);
         boolean flooded = current >= habit.targetCount;
         View ring = screenHost.findViewWithTag("habit_cycle_ring_" + habit.id);
         if (ring instanceof CycleProgressView) ((CycleProgressView) ring).setProgress(current, habit.targetCount, flooded, true);
         TextView title = screenHost.findViewWithTag("habit_cycle_title_" + habit.id);
         if (title != null) {
-            title.setText(flooded ? "本周期已达到浇水上限" : "本周期浇水：" + current + " / " + habit.targetCount + " 次");
-            title.setTextColor(flooded ? DANGER : GREEN);
+            title.setText(waiting ? "新周期明天开始" : flooded
+                    ? "本周期已达到浇水上限" : "本周期浇水：" + current + " / " + habit.targetCount + " 次");
+            title.setTextColor(flooded && !waiting ? DANGER : GREEN);
         }
         TextView gap = screenHost.findViewWithTag("habit_cycle_gap_" + habit.id);
-        if (gap != null) gap.setText(flooded ? "周期结束时将记为一次失败，可在下方撤销"
+        if (gap != null) gap.setText(waiting ? "今天保留失败结果，明天才能记录新周期" : flooded ? "本周期已立即判定失败，可在下方撤销"
                 : current == 0 ? "无需操作；低于上限即可完成周期" : "仍低于失败上限，当前周期仍然安全");
         TextView remaining = screenHost.findViewWithTag("habit_cycle_remaining_" + habit.id);
-        if (remaining != null) styleDesertRemaining(remaining, habit, current, flooded);
+        if (remaining != null) {
+            if (waiting) styleCycleRemaining(remaining, habit, date, false, false);
+            else styleDesertRemaining(remaining, habit, current, flooded);
+        }
         TextView dates = screenHost.findViewWithTag("habit_cycle_dates_" + habit.id);
         if (dates != null) dates.setText(periodDateRange(habit, date));
     }
@@ -1772,6 +1785,7 @@ public final class MainActivity extends Activity {
     }
 
     private View desertCycleProgressCard(Habit habit, LocalDate date, int current) {
+        boolean waiting = habit.isWaitingForPeriodStart(date);
         boolean flooded = current >= habit.targetCount;
         LinearLayout card = card(SURFACE);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -1783,16 +1797,19 @@ public final class MainActivity extends Activity {
         row.addView(ring, new LinearLayout.LayoutParams(dp(96), dp(96)));
         LinearLayout copy = new LinearLayout(this);
         copy.setOrientation(LinearLayout.VERTICAL);
-        TextView title = text(flooded ? "本周期已达到浇水上限" : "本周期浇水：" + current + " / " + habit.targetCount + " 次", 18, flooded ? DANGER : GREEN, true);
+        TextView title = text(waiting ? "新周期明天开始" : flooded
+                ? "本周期已达到浇水上限" : "本周期浇水：" + current + " / " + habit.targetCount + " 次",
+                18, flooded && !waiting ? DANGER : GREEN, true);
         title.setTag("habit_cycle_title_" + habit.id);
         copy.addView(title);
-        TextView gap = text(flooded ? "周期结束时将记为一次失败，可在下方撤销"
+        TextView gap = text(waiting ? "今天保留失败结果，明天才能记录新周期" : flooded ? "本周期已立即判定失败，可在下方撤销"
                 : current == 0 ? "无需操作；低于上限即可完成周期" : "仍低于失败上限，当前周期仍然安全", 13, MUTED, false);
         gap.setTag("habit_cycle_gap_" + habit.id);
         add(copy, gap, -1, -2, 0, 5, 0, 0);
         TextView remaining = chip("", SOFT_GREEN, GREEN);
         remaining.setTag("habit_cycle_remaining_" + habit.id);
-        styleDesertRemaining(remaining, habit, current, flooded);
+        if (waiting) styleCycleRemaining(remaining, habit, date, false, false);
+        else styleDesertRemaining(remaining, habit, current, flooded);
         add(copy, remaining, -2, -2, 0, 9, 0, 0);
         row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
         ((LinearLayout.LayoutParams) copy.getLayoutParams()).setMargins(dp(17), 0, 0, 0);
@@ -1806,7 +1823,7 @@ public final class MainActivity extends Activity {
 
     private void styleDesertRemaining(TextView view, Habit habit, int current, boolean flooded) {
         if (flooded) {
-            view.setText("本周期将判定失败");
+            view.setText("本周期已失败");
             view.setTextColor(DANGER);
             view.setBackground(rounded(Color.rgb(244, 225, 219), 99));
         } else {
@@ -1867,22 +1884,29 @@ public final class MainActivity extends Activity {
         panel.setPadding(dp(22), dp(22), dp(22), dp(20));
         panel.setBackground(rounded(SURFACE, 22));
 
-        TextView icon = text("🌱", 34, TEXT, false);
+        boolean desertFailure = habit.mode == Habit.Mode.DESERT;
+        TextView icon = text(desertFailure ? "🏜" : "🌱", 34, TEXT, false);
         icon.setGravity(Gravity.CENTER);
         panel.addView(icon, new LinearLayout.LayoutParams(-1, dp(48)));
-        TextView title = text("提前开始下一周期？", 20, TEXT, true);
+        TextView title = text(desertFailure ? "提前结束失败周期？" : "提前开始下一周期？", 20, TEXT, true);
         title.setGravity(Gravity.CENTER);
         add(panel, title, -1, -2, 0, 8, 0, 0);
 
         String oldEnd = shortDate(habit.currentPeriodEnd(date));
         String newStart = shortDate(date.plusDays(1));
         String newEnd = shortDate(date.plusDays(habit.periodDays));
-        TextView message = text("本周期已经达标。确认后将放弃剩余时间，新周期于 " + newStart
-                + " 开始，并在 " + newEnd + " 截止。原周期截止日为 " + oldEnd
-                + "，已获得的成长和历史记录都会保留。", 13, MUTED, false);
+        String messageText = desertFailure
+                ? "本周期已经失败，但植物尚未涝死。确认后将放弃剩余时间，新周期于 " + newStart
+                    + " 开始，并在 " + newEnd + " 截止。原周期截止日为 " + oldEnd + "，本次失败记录会保留。"
+                : "本周期已经达标。确认后将放弃剩余时间，新周期于 " + newStart
+                    + " 开始，并在 " + newEnd + " 截止。原周期截止日为 " + oldEnd
+                    + "，已获得的成长和历史记录都会保留。";
+        TextView message = text(messageText, 13, MUTED, false);
         message.setGravity(Gravity.CENTER);
         add(panel, message, -1, -2, 0, 9, 0, 0);
-        TextView hint = text("今天仍保持完成状态，明天才能记录新周期进度。", 12, GREEN, true);
+        TextView hint = text(desertFailure
+                ? "今天仍保持失败状态，明天才能记录新周期浇水。"
+                : "今天仍保持完成状态，明天才能记录新周期进度。", 12, GREEN, true);
         hint.setGravity(Gravity.CENTER);
         add(panel, hint, -1, -2, 0, 9, 0, 0);
 

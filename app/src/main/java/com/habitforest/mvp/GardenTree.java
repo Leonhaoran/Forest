@@ -147,10 +147,20 @@ final class GardenTree {
 
     /** Records the one harmful watering event that makes a desert period fail. */
     boolean flood(LocalDate today, int periodDays, int failureThreshold) {
+        if (status != Status.ACTIVE) return false;
+        // Settle older desert periods before recording an action in the current one.
+        evaluateDesertPeriods(today, periodDays, failureThreshold);
         if (status != Status.ACTIVE || today.isBefore(scheduleAnchor(today))
                 || actionsInPeriod(today, periodDays) >= Math.max(1, failureThreshold)) return false;
         lastWatered = today.toString();
         wateringDates.add(today.toString());
+        if (actionsInPeriod(today, periodDays) >= Math.max(1, failureThreshold)) {
+            LocalDate anchor = scheduleAnchor(today);
+            int period = Habit.periodIndex(anchor, today, periodDays);
+            registerMiss(today);
+            evaluatedPeriods = Math.max(evaluatedPeriods, period + 1);
+            evaluatedThrough = today.toString();
+        }
         return true;
     }
 
@@ -184,10 +194,11 @@ final class GardenTree {
         return true;
     }
 
-    boolean undoLatestFlood(LocalDate date, int periodDays) {
-        if (status == Status.WITHERED || !canUndoLatestAction(date, periodDays)) return false;
+    boolean undoLatestFlood(LocalDate date, int periodDays, int failureThreshold) {
+        if (!canUndoLatestAction(date, periodDays)) return false;
         LocalDate anchor = scheduleAnchor(date);
         int targetPeriod = Habit.periodIndex(anchor, date, periodDays);
+        boolean failedBefore = actionsInPeriod(date, periodDays) >= Math.max(1, failureThreshold);
         for (int i = wateringDates.size() - 1; i >= scheduleActionOffset; i--) {
             LocalDate watered = parseDate(wateringDates.get(i), null);
             if (watered != null && !watered.isBefore(anchor)
@@ -195,6 +206,15 @@ final class GardenTree {
                 wateringDates.remove(i);
                 lastWatered = "";
                 for (String raw : wateringDates) if (raw.compareTo(lastWatered) > 0) lastWatered = raw;
+                if (failedBefore) {
+                    missedInStage = Math.max(0, missedInStage - 1);
+                    evaluatedPeriods = Math.min(evaluatedPeriods, targetPeriod);
+                    evaluatedThrough = date.toString();
+                    if (status == Status.WITHERED) {
+                        status = Status.ACTIVE;
+                        finishedOn = "";
+                    }
+                }
                 return true;
             }
         }
