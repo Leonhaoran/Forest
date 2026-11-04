@@ -12,5 +12,7 @@ public final class ReminderBootReceiver extends BroadcastReceiver {
         HabitStore store = new HabitStore(context, HabitStore.NORMAL_PREFS);
         List<Habit> habits = store.load();
         ReminderScheduler.scheduleAll(context, habits);
+        TodoStore todoStore = new TodoStore(context, TodoStore.NORMAL_PREFS);
+        TodoReminderScheduler.scheduleAll(context, todoStore.load());
     }
 }
