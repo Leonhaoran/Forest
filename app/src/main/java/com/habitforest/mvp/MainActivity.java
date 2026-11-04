@@ -126,6 +126,12 @@ public final class MainActivity extends Activity {
     private Habit.Mode createFormMode = Habit.Mode.FOREST;
     private boolean createModeSwipeConsumed;
     private boolean createModeSwipeRejected;
+    private YearMonth historyCalendarMonth = YearMonth.now();
+    private LocalDate historySelectedDate = LocalDate.now();
+    private View historyCalendarSwipeArea;
+    private boolean historyCalendarGestureActive;
+    private boolean historyCalendarSwipeConsumed;
+    private boolean historyCalendarSwipeRejected;
 
     private enum Page { TODAY, FOREST, HISTORY, CREATE, DETAIL, EDIT, PLANT, SETTINGS, DEVELOPER_SETUP }
 
@@ -237,6 +243,13 @@ public final class MainActivity extends Activity {
         if (page == Page.CREATE && createModeSwipeSurface != null) {
             return dispatchCreateModeSwipe(event);
         }
+        if (page == Page.HISTORY && historyCalendarSwipeArea != null) {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                historyCalendarGestureActive = isPointInside(
+                        historyCalendarSwipeArea, event.getRawX(), event.getRawY());
+            }
+            if (historyCalendarGestureActive) return dispatchHistoryCalendarSwipe(event);
+        }
         if (!isMainPage(page)) return super.dispatchTouchEvent(event);
         if (swipeVelocityTracker == null) swipeVelocityTracker = VelocityTracker.obtain();
         swipeVelocityTracker.addMovement(event);
@@ -295,6 +308,99 @@ public final class MainActivity extends Activity {
                 break;
         }
         return super.dispatchTouchEvent(event);
+    }
+
+    private boolean dispatchHistoryCalendarSwipe(MotionEvent event) {
+        if (swipeVelocityTracker == null) swipeVelocityTracker = VelocityTracker.obtain();
+        swipeVelocityTracker.addMovement(event);
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                swipeVelocityTracker.clear();
+                swipeVelocityTracker.addMovement(event);
+                swipeStartX = event.getX();
+                swipeStartY = event.getY();
+                historyCalendarSwipeConsumed = false;
+                historyCalendarSwipeRejected = false;
+                historyCalendarSwipeArea.animate().cancel();
+                break;
+            case MotionEvent.ACTION_MOVE:
+                float moveX = event.getX() - swipeStartX;
+                float moveY = event.getY() - swipeStartY;
+                if (!historyCalendarSwipeConsumed && !historyCalendarSwipeRejected
+                        && Math.abs(moveY) > dp(12) && Math.abs(moveY) > Math.abs(moveX) * 1.15f) {
+                    historyCalendarSwipeRejected = true;
+                } else if (!historyCalendarSwipeConsumed && !historyCalendarSwipeRejected
+                        && Math.abs(moveX) > dp(12) && Math.abs(moveX) > Math.abs(moveY) * 1.10f) {
+                    historyCalendarSwipeConsumed = true;
+                    MotionEvent cancel = MotionEvent.obtain(event);
+                    cancel.setAction(MotionEvent.ACTION_CANCEL);
+                    super.dispatchTouchEvent(cancel);
+                    cancel.recycle();
+                }
+                if (historyCalendarSwipeConsumed) {
+                    float limit = getResources().getDisplayMetrics().widthPixels * .22f;
+                    float translation = Math.max(-limit, Math.min(limit, moveX));
+                    historyCalendarSwipeArea.setTranslationX(translation);
+                    historyCalendarSwipeArea.setAlpha(1f - .14f * Math.min(1f, Math.abs(translation) / limit));
+                    return true;
+                }
+                break;
+            case MotionEvent.ACTION_UP:
+                if (historyCalendarSwipeConsumed) {
+                    float distance = event.getX() - swipeStartX;
+                    swipeVelocityTracker.computeCurrentVelocity(1000);
+                    float velocity = swipeVelocityTracker.getXVelocity();
+                    int width = getResources().getDisplayMetrics().widthPixels;
+                    boolean velocityMatches = Math.abs(velocity) > dp(520)
+                            && (velocity < 0) == (distance < 0);
+                    boolean commit = Math.abs(distance) > width * .16f || velocityMatches;
+                    finishHistoryCalendarSwipe(commit, distance < 0, velocity);
+                    historyCalendarGestureActive = false;
+                    recycleSwipeVelocityTracker();
+                    return true;
+                }
+                historyCalendarGestureActive = false;
+                recycleSwipeVelocityTracker();
+                break;
+            case MotionEvent.ACTION_CANCEL:
+                if (historyCalendarSwipeConsumed) finishHistoryCalendarSwipe(false, false, 0f);
+                historyCalendarGestureActive = false;
+                recycleSwipeVelocityTracker();
+                break;
+            default:
+                break;
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
+    private void finishHistoryCalendarSwipe(boolean commit, boolean swipeLeft, float velocity) {
+        View area = historyCalendarSwipeArea;
+        historyCalendarSwipeConsumed = false;
+        historyCalendarSwipeRejected = false;
+        if (area == null) return;
+        PathInterpolator easing = new PathInterpolator(.20f, 0f, 0f, 1f);
+        if (!commit) {
+            area.animate().translationX(0f).alpha(1f).setDuration(230).setInterpolator(easing).start();
+            return;
+        }
+        float exit = (swipeLeft ? -1f : 1f) * getResources().getDisplayMetrics().widthPixels * .22f;
+        long duration = Math.abs(velocity) > dp(900) ? 150L : 190L;
+        area.animate().translationX(exit).alpha(.55f).setDuration(duration).setInterpolator(easing)
+                .withEndAction(() -> {
+                    if (area instanceof LinearLayout) changeHistoryMonth(swipeLeft ? 1 : -1, (LinearLayout) area);
+                    area.setTranslationX(-exit * .65f);
+                    area.setAlpha(.60f);
+                    area.animate().translationX(0f).alpha(1f).setDuration(260)
+                            .setInterpolator(easing).start();
+                }).start();
+    }
+
+    private boolean isPointInside(View view, float rawX, float rawY) {
+        if (view == null || view.getVisibility() != View.VISIBLE) return false;
+        int[] location = new int[2];
+        view.getLocationOnScreen(location);
+        return rawX >= location[0] && rawX <= location[0] + view.getWidth()
+                && rawY >= location[1] && rawY <= location[1] + view.getHeight();
     }
 
     private boolean dispatchCreateModeSwipe(MotionEvent event) {
@@ -1520,9 +1626,8 @@ public final class MainActivity extends Activity {
         add(content, stats, -1, -2, 0, 22, 0, 0);
         LinearLayout calendarCard = card(SURFACE);
         calendarCard.setPadding(dp(15), dp(15), dp(15), dp(16));
-        YearMonth month = YearMonth.now();
-        calendarCard.addView(text(month.getYear() + "年 " + month.getMonthValue() + "月", 17, TEXT, true));
-        add(calendarCard, buildCalendar(month), -1, -2, 0, 13, 0, 0);
+        historyCalendarSwipeArea = calendarCard;
+        renderHistoryCalendar(calendarCard);
         add(content, calendarCard, -1, -2, 0, 18, 0, 0);
         add(content, text("最近记录", 17, TEXT, true), -1, -2, 2, 22, 0, 4);
         List<View> timeline = timelineRows();
@@ -2907,24 +3012,78 @@ public final class MainActivity extends Activity {
         return wrapper;
     }
 
-    private GridLayout buildCalendar(YearMonth month) {
+    private void renderHistoryCalendar(LinearLayout card) {
+        card.removeAllViews();
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        Button previous = iconButton("‹");
+        previous.setContentDescription("上一个月");
+        previous.setOnClickListener(v -> changeHistoryMonth(-1, card));
+        header.addView(previous, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        Button monthTitle = secondaryButton(historyCalendarMonth.getYear() + "年 "
+                + historyCalendarMonth.getMonthValue() + "月  ▾");
+        monthTitle.setOnClickListener(v -> showHistoryMonthPicker(card));
+        header.addView(monthTitle, new LinearLayout.LayoutParams(0, dp(44), 1));
+        Button next = iconButton("›");
+        next.setContentDescription("下一个月");
+        next.setOnClickListener(v -> changeHistoryMonth(1, card));
+        header.addView(next, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        card.addView(header, new LinearLayout.LayoutParams(-1, dp(44)));
+
+        if (!historyCalendarMonth.equals(YearMonth.now()) || !historySelectedDate.equals(LocalDate.now())) {
+            LinearLayout todayRow = new LinearLayout(this);
+            todayRow.setGravity(Gravity.END);
+            Button today = smallChoice("回到今天", false);
+            today.setOnClickListener(v -> {
+                historyCalendarMonth = YearMonth.now();
+                historySelectedDate = LocalDate.now();
+                renderHistoryCalendar(card);
+            });
+            todayRow.addView(today, new LinearLayout.LayoutParams(dp(92), dp(36)));
+            add(card, todayRow, -1, dp(36), 0, 7, 0, 0);
+        }
+
+        add(card, buildCalendar(historyCalendarMonth, card), -1, -2, 0, 12, 0, 0);
+        add(card, selectedHistoryDaySummary(), -1, -2, 0, 12, 0, 0);
+    }
+
+    private void changeHistoryMonth(int amount, LinearLayout card) {
+        historyCalendarMonth = historyCalendarMonth.plusMonths(amount);
+        int day = Math.min(historySelectedDate.getDayOfMonth(), historyCalendarMonth.lengthOfMonth());
+        historySelectedDate = historyCalendarMonth.atDay(day);
+        renderHistoryCalendar(card);
+    }
+
+    private GridLayout buildCalendar(YearMonth month, LinearLayout card) {
         GridLayout grid = new GridLayout(this);
         grid.setColumnCount(7);
         String[] weekdays = {"一", "二", "三", "四", "五", "六", "日"};
-        for (String weekday : weekdays) grid.addView(calendarCell(weekday, false, false));
+        for (String weekday : weekdays) grid.addView(calendarCell(weekday, false, false, false));
         int leading = month.atDay(1).getDayOfWeek().getValue() - 1;
-        for (int i = 0; i < leading; i++) grid.addView(calendarCell("", false, false));
+        for (int i = 0; i < leading; i++) grid.addView(calendarCell("", false, false, false));
         for (int day = 1; day <= month.lengthOfMonth(); day++) {
             LocalDate date = month.atDay(day);
-            grid.addView(calendarCell(String.valueOf(day), anyWatered(date), date.equals(LocalDate.now())));
+            View cell = calendarCell(String.valueOf(day), anyWatered(date),
+                    date.equals(LocalDate.now()), date.equals(historySelectedDate));
+            cell.setOnClickListener(v -> {
+                historySelectedDate = date;
+                renderHistoryCalendar(card);
+            });
+            grid.addView(cell);
         }
         return grid;
     }
 
-    private View calendarCell(String value, boolean active, boolean today) {
-        TextView cell = text(value, 12, active ? Color.WHITE : today ? GREEN : MUTED, active || today);
+    private View calendarCell(String value, boolean active, boolean today, boolean selected) {
+        boolean selectedToday = selected && today;
+        int color = selectedToday ? Color.WHITE : selected || active || today ? GREEN : MUTED;
+        TextView cell = text(value, 12, color, selected || active || today);
         cell.setGravity(Gravity.CENTER);
-        if (active) cell.setBackground(rounded(GREEN, 99));
+        if (selectedToday) cell.setBackground(rounded(GREEN, 99));
+        else if (selected) cell.setBackground(outlinedRounded(
+                active ? SOFT_GREEN : Color.TRANSPARENT, 99, GREEN, 2));
+        else if (active) cell.setBackground(rounded(SOFT_GREEN, 99));
+        else if (today) cell.setBackground(outlinedRounded(Color.TRANSPARENT, 99, GREEN, 1));
         GridLayout.LayoutParams params = new GridLayout.LayoutParams();
         params.width = 0;
         params.height = dp(38);
@@ -2932,6 +3091,95 @@ public final class MainActivity extends Activity {
         params.setMargins(dp(2), dp(2), dp(2), dp(2));
         cell.setLayoutParams(params);
         return cell;
+    }
+
+    private View selectedHistoryDaySummary() {
+        LinearLayout summary = card(Color.rgb(246, 247, 241));
+        summary.setPadding(dp(13), dp(11), dp(13), dp(11));
+        String title = historySelectedDate.equals(LocalDate.now()) ? "今天"
+                : historySelectedDate.format(DateTimeFormatter.ofPattern("yyyy年M月d日", Locale.CHINA));
+        summary.addView(text(title, 14, TEXT, true));
+        List<String> events = historyEventsOn(historySelectedDate);
+        add(summary, text(events.isEmpty() ? "当天没有操作记录" : String.join("；", events),
+                12, events.isEmpty() ? MUTED : GREEN, false), -1, -2, 0, 5, 0, 0);
+        return summary;
+    }
+
+    private List<String> historyEventsOn(LocalDate date) {
+        List<String> events = new ArrayList<>();
+        String raw = date.toString();
+        for (Habit habit : habits) {
+            int count = 0;
+            for (String actionDate : habit.wateringDates) if (raw.equals(actionDate)) count++;
+            if (count == 0) continue;
+            String action = habit.mode == Habit.Mode.DESERT ? "记录浇水" : "完成浇水";
+            events.add(habit.name + " · " + action + (count > 1 ? " ×" + count : ""));
+        }
+        return events;
+    }
+
+    private void showHistoryMonthPicker(LinearLayout card) {
+        Dialog dialog = new Dialog(this);
+        dialog.setCancelable(true);
+        dialog.setCanceledOnTouchOutside(true);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(22), dp(20), dp(22), dp(20));
+        panel.setBackground(rounded(SURFACE, 22));
+        TextView title = text("跳转到年月", 20, TEXT, true);
+        title.setGravity(Gravity.CENTER);
+        panel.addView(title);
+        add(panel, text("选择年月后，再点击月历中的具体日期。", 13, MUTED, false), -1, -2, 0, 8, 0, 0);
+
+        LinearLayout inputs = new LinearLayout(this);
+        inputs.setGravity(Gravity.CENTER);
+        EditText year = numberInput(historyCalendarMonth.getYear(), "年份");
+        year.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4)});
+        EditText month = numberInput(historyCalendarMonth.getMonthValue(), "月份");
+        month.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2)});
+        inputs.addView(year, new LinearLayout.LayoutParams(dp(92), dp(48)));
+        inputs.addView(text(" 年 ", 14, TEXT, true));
+        inputs.addView(month, new LinearLayout.LayoutParams(dp(70), dp(48)));
+        inputs.addView(text(" 月", 14, TEXT, true));
+        add(panel, inputs, -1, dp(48), 0, 18, 0, 0);
+        TextView error = text("请输入 1970～2100 年及 1～12 月", 12, DANGER, false);
+        error.setGravity(Gravity.CENTER);
+        error.setVisibility(View.GONE);
+        add(panel, error, -1, -2, 0, 7, 0, 0);
+
+        LinearLayout actions = new LinearLayout(this);
+        Button cancel = secondaryButton("取消");
+        Button confirm = primaryButton("跳转");
+        cancel.setOnClickListener(v -> dialog.dismiss());
+        confirm.setOnClickListener(v -> {
+            int selectedYear = parsePositiveInt(year);
+            int selectedMonth = parsePositiveInt(month);
+            if (selectedYear < 1970 || selectedYear > 2100 || selectedMonth < 1 || selectedMonth > 12) {
+                error.setVisibility(View.VISIBLE);
+                return;
+            }
+            historyCalendarMonth = YearMonth.of(selectedYear, selectedMonth);
+            int selectedDay = Math.min(historySelectedDate.getDayOfMonth(), historyCalendarMonth.lengthOfMonth());
+            historySelectedDate = historyCalendarMonth.atDay(selectedDay);
+            dialog.dismiss();
+            renderHistoryCalendar(card);
+        });
+        actions.addView(cancel, weightedWithMargins(0, 0, 6, 0));
+        actions.addView(confirm, weightedWithMargins(6, 0, 0, 0));
+        add(panel, actions, -1, dp(48), 0, 18, 0, 0);
+        dialog.setContentView(panel);
+        Window dialogWindow = dialog.getWindow();
+        if (dialogWindow != null) {
+            dialogWindow.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            dialogWindow.setDimAmount(.36f);
+        }
+        dialog.show();
+        if (dialogWindow != null) {
+            dialogWindow.setLayout(Math.min(dp(360), getResources().getDisplayMetrics().widthPixels - dp(44)),
+                    WindowManager.LayoutParams.WRAP_CONTENT);
+            dialogWindow.setGravity(Gravity.CENTER);
+        }
     }
 
     private List<View> timelineRows() {
