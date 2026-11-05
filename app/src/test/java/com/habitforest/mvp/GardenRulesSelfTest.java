@@ -267,9 +267,26 @@ public final class GardenRulesSelfTest {
         check(flooded.water(today), "watering can be recorded again after undo");
         check(!flooded.hasActiveTree(), "repeated fatal failure should again wither immediately");
 
+        Habit sameDayReplant = new Habit("当天禁止连续涝死", 0, 2, 1, Habit.Mode.DESERT);
+        check(sameDayReplant.water(today) && !sameDayReplant.hasActiveTree(),
+                "the first desert plant should wither from a fatal watering");
+        check(sameDayReplant.plantNewTree(1, today),
+                "a replacement desert plant may still be planted on the failure day");
+        check(sameDayReplant.isWaitingForPeriodStart(today),
+                "a same-day replacement must wait until tomorrow to start");
+        check(!sameDayReplant.water(today),
+                "a same-day replacement must reject watering until tomorrow");
+        check(!sameDayReplant.isWaitingForPeriodStart(today.plusDays(1))
+                        && sameDayReplant.water(today.plusDays(1)),
+                "the replacement should accept its first action on the next day");
+
         Habit sweets = new Habit("少吃甜食", 1, 1, 3, Habit.Mode.DESERT);
+        check(!sweets.recordedWaterOn(today),
+                "an untouched desert plant should have no watering record today");
         check(sweets.water(today) && sweets.water(today),
                 "a threshold of three should allow the first two desert watering records");
+        check(sweets.recordedWaterOn(today),
+                "allowed desert watering must still count as a watering record today");
         check(!sweets.wateredOn(today) && sweets.health(today) == Habit.Health.DAMP,
                 "watering below the threshold should keep the desert period safe");
         check(sweets.evaluate(today.plusDays(1)) && sweets.currentTreeWaterCount() == 1,

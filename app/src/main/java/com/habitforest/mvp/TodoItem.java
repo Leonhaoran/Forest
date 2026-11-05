@@ -12,19 +12,21 @@ final class TodoItem {
     boolean completed;
     String reminderTime;
     String completedAt;
+    int order;
 
     TodoItem(String title, LocalDate date, String reminderTime) {
-        this(UUID.randomUUID().toString(), title, date, false, reminderTime, "");
+        this(UUID.randomUUID().toString(), title, date, false, reminderTime, "", -1);
     }
 
     private TodoItem(String id, String title, LocalDate date, boolean completed,
-                     String reminderTime, String completedAt) {
+                     String reminderTime, String completedAt, int order) {
         this.id = id;
         this.title = title;
         this.date = date;
         this.completed = completed;
         this.reminderTime = reminderTime == null ? "" : reminderTime;
         this.completedAt = completedAt == null ? "" : completedAt;
+        this.order = order;
     }
 
     JSONObject toJson() throws Exception {
@@ -35,6 +37,7 @@ final class TodoItem {
         object.put("completed", completed);
         object.put("reminderTime", reminderTime);
         object.put("completedAt", completedAt);
+        object.put("order", order);
         return object;
     }
 
@@ -48,7 +51,8 @@ final class TodoItem {
                     LocalDate.parse(object.optString("date")),
                     object.optBoolean("completed", false),
                     object.optString("reminderTime", ""),
-                    object.optString("completedAt", ""));
+                    object.optString("completedAt", ""),
+                    object.has("order") ? object.optInt("order", -1) : -1);
         } catch (Exception ignored) {
             return null;
         }

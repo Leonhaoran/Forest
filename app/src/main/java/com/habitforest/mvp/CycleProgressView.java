@@ -23,6 +23,8 @@ final class CycleProgressView extends View {
     private int current;
     private int target = 1;
     private boolean warm;
+    private String centerText;
+    private String caption = "次";
     private ValueAnimator animator;
 
     CycleProgressView(Context context, int current, int target, boolean warm) {
@@ -53,6 +55,12 @@ final class CycleProgressView extends View {
         animator.start();
     }
 
+    void setCenterLabel(String centerText, String caption) {
+        this.centerText = centerText;
+        this.caption = caption == null ? "" : caption;
+        invalidate();
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
@@ -73,12 +81,13 @@ final class CycleProgressView extends View {
         paint.setTypeface(android.graphics.Typeface.create("sans", android.graphics.Typeface.BOLD));
         paint.setTextSize(dp(17));
         paint.setColor(TEXT);
-        canvas.drawText(current + " / " + target, getWidth() / 2f, getHeight() / 2f + dp(2), paint);
+        canvas.drawText(centerText == null ? current + " / " + target : centerText,
+                getWidth() / 2f, getHeight() / 2f + dp(2), paint);
 
         paint.setTypeface(android.graphics.Typeface.create("sans", android.graphics.Typeface.NORMAL));
         paint.setTextSize(dp(10));
         paint.setColor(MUTED);
-        canvas.drawText("次", getWidth() / 2f, getHeight() / 2f + dp(18), paint);
+        canvas.drawText(caption, getWidth() / 2f, getHeight() / 2f + dp(18), paint);
     }
 
     private float dp(int value) {

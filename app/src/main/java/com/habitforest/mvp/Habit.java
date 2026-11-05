@@ -91,10 +91,17 @@ final class Habit {
 
     boolean plantNewTree(int selectedSpecies, LocalDate plantedDate) {
         if (hasActiveTree()) return false;
+        GardenTree previous = latestTree();
+        boolean waitUntilTomorrow = mode == Mode.DESERT
+                && previous != null
+                && previous.status == GardenTree.Status.WITHERED
+                && plantedDate.toString().equals(previous.finishedOn);
         species = Math.max(0, Math.min(2, selectedSpecies));
         pausedUntil = "";
-        trees.add(new GardenTree(species, plantedDate));
-        if (mode == Mode.DESERT) trees.get(trees.size() - 1).evaluatedPeriods = 0;
+        GardenTree planted = new GardenTree(species, plantedDate);
+        trees.add(planted);
+        if (waitUntilTomorrow) planted.advanceCompletedPeriod(plantedDate.plusDays(1));
+        else if (mode == Mode.DESERT) planted.evaluatedPeriods = 0;
         return true;
     }
 
@@ -145,6 +152,11 @@ final class Habit {
         return active != null && (mode == Mode.DESERT
                 ? active.actionsInPeriod(date, periodDays) >= targetCount
                 : active.completedPeriod(date, periodDays, targetCount));
+    }
+
+    boolean recordedWaterOn(LocalDate date) {
+        GardenTree active = activeTree();
+        return active != null && active.wateredOn(date);
     }
 
     boolean water() {
