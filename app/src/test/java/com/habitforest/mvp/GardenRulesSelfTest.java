@@ -12,7 +12,6 @@ public final class GardenRulesSelfTest {
         verifiesMixedSpeciesGarden();
         verifiesFlexibleSchedules();
         verifiesCurrentPeriodPresentationRules();
-        verifiesReminderConfigurationPersistence();
         verifiesPauseStartsAFreshPeriod();
         verifiesCurrentPeriodUndo();
         verifiesEarlyPeriodAdvance();
@@ -153,14 +152,6 @@ public final class GardenRulesSelfTest {
                 "an unfinished open period should be presented as in progress, not thirsty");
     }
 
-    private static void verifiesReminderConfigurationPersistence() {
-        Habit habit = new Habit("喝水", 0, 1, 8);
-        habit.setReminders(java.util.List.of("20:30", "08:00", "08:00", "invalid"), false);
-        check(habit.reminderTimes.equals(java.util.List.of("08:00", "20:30")),
-                "reminder times should be validated, deduplicated and sorted");
-        check(!habit.deadlineReminder, "deadline reminder preference should be configurable");
-    }
-
     private static void verifiesPauseStartsAFreshPeriod() {
         LocalDate today = LocalDate.now();
         Habit habit = new Habit("运动", 0, 7, 3);
@@ -211,7 +202,7 @@ public final class GardenRulesSelfTest {
                         && weekly.currentPeriodEnd(today).equals(today.plusDays(7)),
                 "the advanced period should start tomorrow with a full schedule window");
         check(weekly.nextPeriodStart(today).equals(today.plusDays(1)),
-                "reminders should target the scheduled start instead of skipping a period");
+                "the next period should start tomorrow instead of skipping a period");
         check(!weekly.water(today), "the advanced period must reject progress before tomorrow");
         LocalDate tomorrow = today.plusDays(1);
         check(weekly.water(tomorrow) && weekly.water(tomorrow) && weekly.water(tomorrow),

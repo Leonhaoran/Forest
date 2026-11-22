@@ -24,8 +24,6 @@ final class Habit {
     int periodDays;
     int targetCount;
     final Mode mode;
-    final List<String> reminderTimes;
-    boolean deadlineReminder;
     String pausedUntil;
     final List<String> wateringDates;
     final List<GardenTree> trees;
@@ -44,13 +42,12 @@ final class Habit {
 
     Habit(String name, int species, int periodDays, int targetCount, Mode mode) {
         this(UUID.randomUUID().toString(), name, species, periodDays, targetCount,
-                mode, new ArrayList<>(), true, "", new ArrayList<>(), new ArrayList<>());
+                mode, "", new ArrayList<>(), new ArrayList<>());
         plantNewTree(species, LocalDate.now());
     }
 
     private Habit(String id, String name, int species, int periodDays, int targetCount,
-                  Mode mode, List<String> reminderTimes, boolean deadlineReminder, String pausedUntil,
-                  List<String> wateringDates,
+                  Mode mode, String pausedUntil, List<String> wateringDates,
                   List<GardenTree> trees) {
         this.id = id;
         this.name = name;
@@ -58,8 +55,6 @@ final class Habit {
         this.periodDays = clampPeriodDays(periodDays);
         this.targetCount = clampTargetCount(targetCount);
         this.mode = mode == null ? Mode.FOREST : mode;
-        this.reminderTimes = reminderTimes;
-        this.deadlineReminder = deadlineReminder;
         this.pausedUntil = pausedUntil == null ? "" : pausedUntil;
         this.wateringDates = wateringDates;
         this.trees = trees;
@@ -227,17 +222,6 @@ final class Habit {
         }
     }
 
-    void setReminders(List<String> times, boolean deadlineEnabled) {
-        reminderTimes.clear();
-        for (String time : times) {
-            if (time != null && time.matches("(?:[01]\\d|2[0-3]):[0-5]\\d") && !reminderTimes.contains(time)) {
-                reminderTimes.add(time);
-            }
-        }
-        Collections.sort(reminderTimes);
-        deadlineReminder = deadlineEnabled;
-    }
-
     int periodProgress(LocalDate date) {
         GardenTree active = activeTree();
         return active == null ? 0 : active.actionsInPeriod(date, periodDays);
@@ -376,17 +360,13 @@ final class Habit {
 
     JSONObject toJson() throws JSONException {
         JSONObject object = new JSONObject();
-        object.put("schemaVersion", 9);
+        object.put("schemaVersion", 10);
         object.put("id", id);
         object.put("name", name);
         object.put("species", species);
         object.put("periodDays", periodDays);
         object.put("targetCount", targetCount);
         object.put("mode", mode.name());
-        JSONArray reminders = new JSONArray();
-        for (String time : reminderTimes) reminders.put(time);
-        object.put("reminderTimes", reminders);
-        object.put("deadlineReminder", deadlineReminder);
         object.put("pausedUntil", pausedUntil);
         JSONArray dates = new JSONArray();
         for (String date : wateringDates) dates.put(date);
@@ -407,10 +387,6 @@ final class Habit {
         Mode mode;
         try { mode = Mode.valueOf(object.optString("mode", Mode.FOREST.name())); }
         catch (Exception ignored) { mode = Mode.FOREST; }
-        List<String> reminders = readDates(object.optJSONArray("reminderTimes"));
-        reminders.removeIf(time -> !time.matches("(?:[01]\\d|2[0-3]):[0-5]\\d"));
-        Collections.sort(reminders);
-        boolean deadlineReminder = object.optBoolean("deadlineReminder", true);
         List<String> dates = readDates(object.optJSONArray("wateringDates"));
         List<GardenTree> trees = new ArrayList<>();
         JSONArray treeArray = object.optJSONArray("trees");
@@ -439,8 +415,6 @@ final class Habit {
                 periodDays,
                 targetCount,
                 mode,
-                reminders,
-                deadlineReminder,
                 object.optString("pausedUntil", ""),
                 dates,
                 trees
