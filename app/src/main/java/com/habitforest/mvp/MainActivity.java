@@ -25,7 +25,6 @@ import android.provider.Settings;
 import android.net.Uri;
 import android.text.InputFilter;
 import android.text.InputType;
-import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.DragEvent;
 import android.view.HapticFeedbackConstants;
@@ -48,14 +47,12 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.time.format.TextStyle;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -99,9 +96,7 @@ public final class MainActivity extends Activity {
     };
 
     private final List<Habit> habits = new ArrayList<>();
-    private final List<TodoItem> todos = new ArrayList<>();
     private HabitStore store;
-    private TodoStore todoStore;
     private Page page = Page.TODAY;
     private Habit activeHabit;
     private String evaluatedDate = "";
@@ -140,12 +135,8 @@ public final class MainActivity extends Activity {
     private YearMonth historyCalendarMonth = YearMonth.now();
     private LocalDate historySelectedDate = LocalDate.now();
     private View historyCalendarSwipeArea;
-    private LinearLayout historyTodoSection;
-    private LinearLayout todayTodoSection;
-    private TextView todayTodoCountView;
     private boolean todayForestCollapsed;
     private boolean todayDesertCollapsed;
-    private boolean todayTodosCollapsed;
     private boolean gardenForestCollapsed;
     private boolean gardenDesertCollapsed;
     private boolean historyCalendarGestureActive;
@@ -154,8 +145,6 @@ public final class MainActivity extends Activity {
     private float lastPointerRawX = Float.NaN;
     private float lastPointerRawY = Float.NaN;
     private View activeDraggedView;
-    private boolean todoToggleAnimationRunning;
-    private String todoEntranceAnimationId = "";
 
     private enum Page { TODAY, FOREST, HISTORY, CREATE, DETAIL, EDIT, PLANT, SETTINGS, DEVELOPER_SETUP }
 
@@ -171,17 +160,14 @@ public final class MainActivity extends Activity {
         onboardingPreferences = getSharedPreferences(ONBOARDING_SETTINGS, MODE_PRIVATE);
         developerMode = isDebuggable() && developerPreferences.getBoolean(DEVELOPER_ENABLED, false);
         store = new HabitStore(this, developerMode ? HabitStore.DEVELOPER_PREFS : HabitStore.NORMAL_PREFS);
-        todoStore = new TodoStore(this, developerMode ? TodoStore.DEVELOPER_PREFS : TodoStore.NORMAL_PREFS);
         habits.addAll(store.load());
-        todos.addAll(todoStore.load());
-        normalizeTodoOrder();
         if (!developerMode && !habits.isEmpty()
                 && !onboardingPreferences.getBoolean(ONBOARDING_COMPLETE, false)) {
             // Existing installations should not be interrupted by a first-use guide after upgrading.
             onboardingPreferences.edit().putBoolean(ONBOARDING_COMPLETE, true).apply();
         }
         evaluateCompletedDays();
-        if (!openHabitFromReminder(getIntent())) openTodoFromReminder(getIntent());
+        openHabitFromReminder(getIntent());
         render();
         if (!developerMode && habits.isEmpty()
                 && !onboardingPreferences.getBoolean(ONBOARDING_COMPLETE, false)) {
@@ -202,7 +188,7 @@ public final class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (openHabitFromReminder(intent) || openTodoFromReminder(intent)) render();
+        if (openHabitFromReminder(intent)) render();
     }
 
     private boolean openHabitFromReminder(Intent intent) {
@@ -220,23 +206,6 @@ public final class MainActivity extends Activity {
         return false;
     }
 
-    private boolean openTodoFromReminder(Intent intent) {
-        if (intent == null || developerMode) return false;
-        String todoId = intent.getStringExtra(TodoReminderScheduler.EXTRA_TODO_ID);
-        String rawDate = intent.getStringExtra(TodoReminderScheduler.EXTRA_TODO_DATE);
-        if (todoId == null || rawDate == null) return false;
-        intent.removeExtra(TodoReminderScheduler.EXTRA_TODO_ID);
-        intent.removeExtra(TodoReminderScheduler.EXTRA_TODO_DATE);
-        try {
-            historySelectedDate = LocalDate.parse(rawDate);
-            historyCalendarMonth = YearMonth.from(historySelectedDate);
-            page = Page.HISTORY;
-            return true;
-        } catch (Exception ignored) {
-            return false;
-        }
-    }
-
     private void evaluateCompletedDays() {
         for (Habit habit : habits) habit.evaluate(dateFor(habit));
         // Saving here also upgrades legacy 0.2 data to the garden schema on first launch.
@@ -247,30 +216,6 @@ public final class MainActivity extends Activity {
     private void persistHabits() {
         store.save(habits);
         if (!developerMode) ReminderScheduler.scheduleAll(this, habits);
-    }
-
-    private void persistTodos() {
-        todoStore.save(todos);
-        if (!developerMode) TodoReminderScheduler.scheduleAll(this, todos);
-    }
-
-    private void normalizeTodoOrder() {
-        Map<String, Integer> nextByGroup = new HashMap<>();
-        for (TodoItem item : todos) {
-            String group = item.date + "|" + item.completed;
-            int next = nextByGroup.getOrDefault(group, 0);
-            if (item.order < 0) item.order = next;
-            nextByGroup.put(group, Math.max(next, item.order + 1));
-        }
-    }
-
-    private int nextTodoOrder(LocalDate date, boolean completed, TodoItem excluded) {
-        int next = 0;
-        for (TodoItem item : todos) {
-            if (item == excluded || !item.date.equals(date) || item.completed != completed) continue;
-            next = Math.max(next, item.order + 1);
-        }
-        return next;
     }
 
     private String evaluationMarker() {
@@ -971,27 +916,6 @@ public final class MainActivity extends Activity {
             animateTodayCollapsibleSection(desertBody, !todayDesertCollapsed);
         });
 
-        List<TodoItem> todayItems = todosOn(LocalDate.now());
-        SectionChevronView todoToggle = new SectionChevronView(this, todayTodosCollapsed);
-        LinearLayout todoHeader = todaySectionHeader(
-                "叶签", todayItems.size(), todoToggle, todayTodosCollapsed);
-        LinearLayout todoSection = todaySectionContainer();
-        todoSection.setTag("TODO");
-        todoSection.addView(todoHeader, new LinearLayout.LayoutParams(-1, dp(48)));
-        todayTodoSection = new LinearLayout(this);
-        todayTodoSection.setOrientation(LinearLayout.VERTICAL);
-        todayTodoSection.setClipChildren(false);
-        todayTodoSection.setClipToPadding(false);
-        renderTodayTodoSection();
-        todayTodoSection.setVisibility(todayTodosCollapsed ? View.GONE : View.VISIBLE);
-        todoSection.addView(todayTodoSection, new LinearLayout.LayoutParams(-1, -2));
-        todoHeader.setOnClickListener(v -> {
-            todayTodosCollapsed = !todayTodosCollapsed;
-            todoToggle.setCollapsed(todayTodosCollapsed);
-            animateTodaySectionCount(todoHeader, todayTodosCollapsed);
-            animateTodayCollapsibleSection(todayTodoSection, !todayTodosCollapsed);
-        });
-
         LinearLayout sections = new LinearLayout(this);
         sections.setOrientation(LinearLayout.VERTICAL);
         LayoutTransition reorderTransition = new LayoutTransition();
@@ -1001,17 +925,14 @@ public final class MainActivity extends Activity {
         Map<String, View> sectionViews = new HashMap<>();
         sectionViews.put("FOREST", forestSection);
         sectionViews.put("DESERT", desertSection);
-        sectionViews.put("TODO", todoSection);
         for (String key : loadTodaySectionOrder()) {
             View section = sectionViews.get(key);
             if (section != null) sections.addView(section, todaySectionLayoutParams(sections.getChildCount() == 0));
         }
         configureTodaySectionDrag(sections, forestSection, forestHeader);
         configureTodaySectionDrag(sections, desertSection, desertHeader);
-        configureTodaySectionDrag(sections, todoSection, todoHeader);
         addTodayDragPressFeedback(forestHeader, forestSection);
         addTodayDragPressFeedback(desertHeader, desertSection);
-        addTodayDragPressFeedback(todoHeader, todoSection);
         content.addView(sections, new LinearLayout.LayoutParams(-1, -2));
         add(content, new View(this), -1, dp(20), 0, 0, 0, 0);
         return scroll(content);
@@ -1042,7 +963,6 @@ public final class MainActivity extends Activity {
         TextView countChip = chip(String.valueOf(count), SOFT_GREEN, GREEN);
         countChip.setTag("today_section_count");
         countChip.setVisibility(collapsed ? View.VISIBLE : View.GONE);
-        if ("叶签".equals(title)) todayTodoCountView = countChip;
         LinearLayout.LayoutParams chipParams = new LinearLayout.LayoutParams(-2, -2);
         chipParams.setMargins(0, 0, dp(8), 0);
         header.addView(countChip, chipParams);
@@ -1096,13 +1016,13 @@ public final class MainActivity extends Activity {
     }
 
     private List<String> loadTodaySectionOrder() {
-        String raw = onboardingPreferences.getString(TODAY_SECTION_ORDER, "FOREST,DESERT,TODO");
+        String raw = onboardingPreferences.getString(TODAY_SECTION_ORDER, "FOREST,DESERT");
         List<String> order = new ArrayList<>();
-        Set<String> valid = Set.of("FOREST", "DESERT", "TODO");
+        Set<String> valid = Set.of("FOREST", "DESERT");
         for (String key : raw.split(",")) {
             if (valid.contains(key) && !order.contains(key)) order.add(key);
         }
-        for (String fallback : List.of("FOREST", "DESERT", "TODO")) {
+        for (String fallback : List.of("FOREST", "DESERT")) {
             if (!order.contains(fallback)) order.add(fallback);
         }
         return order;
@@ -1119,8 +1039,8 @@ public final class MainActivity extends Activity {
 
     private void configureTodaySectionDrag(LinearLayout sections, View section, View header) {
         header.setOnLongClickListener(v -> {
-            if (!todayForestCollapsed || !todayDesertCollapsed || !todayTodosCollapsed) {
-                Toast.makeText(this, "请先折叠森林、沙漠和叶签，再长按拖动排序", Toast.LENGTH_SHORT).show();
+            if (!todayForestCollapsed || !todayDesertCollapsed) {
+                Toast.makeText(this, "请先折叠森林和沙漠，再长按拖动排序", Toast.LENGTH_SHORT).show();
                 return true;
             }
             v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
@@ -1162,98 +1082,6 @@ public final class MainActivity extends Activity {
                     return true;
             }
         });
-    }
-
-    private void configureTodoListDrag(LinearLayout container) {
-        LayoutTransition transition = new LayoutTransition();
-        transition.setDuration(150L);
-        transition.enableTransitionType(LayoutTransition.CHANGING);
-        container.setLayoutTransition(transition);
-        container.setOnDragListener((parent, event) -> {
-            Object state = event.getLocalState();
-            if (!(state instanceof TodoItem)) return false;
-            TodoItem draggedItem = (TodoItem) state;
-            View dragged = findTodoRow(container, draggedItem);
-            if (dragged == null) return false;
-            switch (event.getAction()) {
-                case DragEvent.ACTION_DRAG_STARTED:
-                    return true;
-                case DragEvent.ACTION_DRAG_LOCATION:
-                    List<View> candidates = todoRowsForState(container, draggedItem.completed, dragged);
-                    int targetRank = 0;
-                    for (View candidate : candidates) {
-                        if (event.getY() > candidate.getTop() + candidate.getHeight() / 2f) targetRank++;
-                    }
-                    int currentRank = todoRank(container, draggedItem);
-                    if (targetRank != currentRank) {
-                        ViewGroup.LayoutParams params = dragged.getLayoutParams();
-                        container.removeView(dragged);
-                        List<View> remaining = todoRowsForState(container, draggedItem.completed, null);
-                        int insertionIndex;
-                        if (targetRank >= remaining.size()) {
-                            insertionIndex = remaining.isEmpty()
-                                    ? container.getChildCount()
-                                    : container.indexOfChild(remaining.get(remaining.size() - 1)) + 1;
-                        } else {
-                            insertionIndex = container.indexOfChild(remaining.get(targetRank));
-                        }
-                        container.addView(dragged, Math.max(0, insertionIndex), params);
-                    }
-                    return true;
-                case DragEvent.ACTION_DROP:
-                    saveTodoOrderFromContainer(container);
-                    return true;
-                case DragEvent.ACTION_DRAG_ENDED:
-                    finishDragFeedback(dragged);
-                    saveTodoOrderFromContainer(container);
-                    return true;
-                default:
-                    return true;
-            }
-        });
-    }
-
-    private View findTodoRow(LinearLayout container, TodoItem item) {
-        for (int i = 0; i < container.getChildCount(); i++) {
-            View child = container.getChildAt(i);
-            if (child.getTag() == item) return child;
-        }
-        return null;
-    }
-
-    private List<View> todoRowsForState(LinearLayout container, boolean completed, View excluded) {
-        List<View> rows = new ArrayList<>();
-        for (int i = 0; i < container.getChildCount(); i++) {
-            View child = container.getChildAt(i);
-            if (child == excluded || !(child.getTag() instanceof TodoItem)) continue;
-            if (((TodoItem) child.getTag()).completed == completed) rows.add(child);
-        }
-        return rows;
-    }
-
-    private int todoRank(LinearLayout container, TodoItem item) {
-        int rank = 0;
-        for (int i = 0; i < container.getChildCount(); i++) {
-            Object tag = container.getChildAt(i).getTag();
-            if (!(tag instanceof TodoItem)) continue;
-            TodoItem candidate = (TodoItem) tag;
-            if (candidate.completed != item.completed) continue;
-            if (candidate == item) return rank;
-            rank++;
-        }
-        return rank;
-    }
-
-    private void saveTodoOrderFromContainer(LinearLayout container) {
-        int pendingOrder = 0;
-        int completedOrder = 0;
-        for (int i = 0; i < container.getChildCount(); i++) {
-            Object tag = container.getChildAt(i).getTag();
-            if (!(tag instanceof TodoItem)) continue;
-            TodoItem item = (TodoItem) tag;
-            item.order = item.completed ? completedOrder++ : pendingOrder++;
-        }
-        persistTodos();
     }
 
     private LinearLayout todayHabitSectionBody(List<Habit> modeHabits, Habit.Mode mode) {
@@ -1310,51 +1138,6 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void renderTodayTodoSection() {
-        if (todayTodoSection == null) return;
-        todayTodoSection.removeAllViews();
-        List<TodoItem> dayTodos = todosOn(LocalDate.now());
-        if (todayTodoCountView != null) todayTodoCountView.setText(String.valueOf(dayTodos.size()));
-        if (dayTodos.isEmpty()) {
-            LinearLayout empty = card(Color.rgb(246, 247, 241));
-            empty.setPadding(dp(16), dp(15), dp(16), dp(15));
-            empty.addView(text("今天还没有叶签", 14, TEXT, true));
-            add(empty, text("写下一件今天想完成的小事，让它成为一片叶签。",
-                    12, MUTED, false), -1, -2, 0, 5, 0, 0);
-            add(todayTodoSection, empty, -1, -2, 0, 10, 0, 4);
-            addTodayTodoCreateButton();
-            return;
-        }
-        List<TodoItem> pending = new ArrayList<>();
-        List<TodoItem> completed = new ArrayList<>();
-        for (TodoItem item : dayTodos) {
-            if (item.completed) completed.add(item); else pending.add(item);
-        }
-        add(todayTodoSection, todoSectionHeader("未完成", pending.size(), false),
-                -1, -2, 1, 10, 1, 0);
-        if (pending.isEmpty()) {
-            add(todayTodoSection, text("今天的叶签都完成了", 12, MUTED, false),
-                    -1, -2, 12, 8, 0, 2);
-        } else {
-            for (TodoItem item : pending) add(todayTodoSection, todoRow(item), -1, -2, 0, 7, 0, 3);
-        }
-        if (!completed.isEmpty()) {
-            add(todayTodoSection, todoSectionHeader("已完成", completed.size(), true),
-                    -1, -2, 1, 15, 1, 0);
-            for (TodoItem item : completed) add(todayTodoSection, todoRow(item), -1, -2, 0, 7, 0, 3);
-        }
-        todayTodoSection.setPadding(0, 0, 0, dp(4));
-        addTodayTodoCreateButton();
-    }
-
-    private void addTodayTodoCreateButton() {
-        Button createTodo = primaryButton("＋  写下一片新叶签");
-        addTodayPressFeedback(createTodo);
-        createTodo.setOnClickListener(v -> showTodoDialog(null, LocalDate.now()));
-        add(todayTodoSection, createTodo, -1, dp(52), 0, 14, 0, 3);
-        configureTodoListDrag(todayTodoSection);
-    }
-
     private View summaryCard() {
         LinearLayout card = card(GREEN);
         card.setPadding(dp(18), dp(17), dp(18), dp(17));
@@ -1362,32 +1145,14 @@ public final class MainActivity extends Activity {
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.addView(text("概览", 16, Color.WHITE, true), new LinearLayout.LayoutParams(0, -2, 1));
         int wateringCount = todayWateringCount();
-        int[] todoProgress = todayTodoProgress();
-        String state = todaySummaryState(wateringCount, todoProgress[0], todoProgress[1]);
+        String state = todaySummaryState(wateringCount);
         TextView stateChip = chip(state, Color.rgb(218, 237, 222), GREEN);
         stateChip.setTag("today_summary_state");
         top.addView(stateChip);
         card.addView(top);
 
-        LinearLayout metrics = new LinearLayout(this);
-        metrics.setGravity(Gravity.CENTER_VERTICAL);
-        metrics.addView(summaryMetric(String.valueOf(wateringCount), "今日浇水次数", "today_summary_count"),
-                new LinearLayout.LayoutParams(0, -2, 1));
-        View divider = new View(this);
-        divider.setBackgroundColor(Color.argb(72, 255, 255, 255));
-        LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(dp(1), dp(48));
-        dividerParams.setMargins(dp(12), 0, dp(12), 0);
-        metrics.addView(divider, dividerParams);
-        metrics.addView(summaryMetric(todoProgress[0] + " / " + todoProgress[1], "今日叶签",
-                        "today_summary_todo_count"),
-                new LinearLayout.LayoutParams(0, -2, 1));
-        add(card, metrics, -1, -2, 0, 13, 0, 0);
-
-        String detail = todaySummaryDetail(wateringCount, todoProgress[0], todoProgress[1]);
-        TextView detailText = text(detail, 13, Color.rgb(219, 232, 222), false);
-        detailText.setTag("today_summary_detail");
-        detailText.setGravity(Gravity.CENTER);
-        add(card, detailText, -1, -2, 0, 10, 0, 0);
+        add(card, summaryMetric(String.valueOf(wateringCount), "今日浇水次数",
+                "today_summary_count"), -1, -2, 0, 13, 0, 0);
         return card;
     }
 
@@ -1405,18 +1170,6 @@ public final class MainActivity extends Activity {
         return metric;
     }
 
-    private int[] todayTodoProgress() {
-        int total = 0;
-        int completed = 0;
-        LocalDate today = LocalDate.now();
-        for (TodoItem item : todos) {
-            if (!item.date.equals(today)) continue;
-            total++;
-            if (item.completed) completed++;
-        }
-        return new int[]{completed, total};
-    }
-
     private int todayWateringCount() {
         int count = 0;
         for (Habit habit : habits) {
@@ -1428,21 +1181,21 @@ public final class MainActivity extends Activity {
         return count;
     }
 
-    private String todaySummaryState(int wateringCount, int completedTodos, int totalTodos) {
-        if (habits.isEmpty() && totalTodos == 0) return "等待开始";
-        if (totalTodos > 0 && completedTodos == totalTodos) return "叶签已完成";
-        if (wateringCount > 0 || completedTodos > 0) return "今日有进展";
-        return "等待行动";
+    private String todaySummaryState(int wateringCount) {
+        if (wateringCount == 0) return "今日未浇水";
+        return allActiveForestHabitsCompleted() ? "今日已完成" : "今日有进展";
     }
 
-    private String todaySummaryDetail(int wateringCount, int completedTodos, int totalTodos) {
-        int pendingTodos = totalTodos - completedTodos;
-        if (habits.isEmpty() && totalTodos == 0) return "种下一棵树，或写下今天的第一片叶签";
-        if (pendingTodos > 0) return "还有 " + pendingTodos + " 片叶签等待完成";
-        if (totalTodos > 0 && wateringCount > 0) return "今天已浇水 " + wateringCount + " 次，叶签全部完成";
-        if (totalTodos > 0) return "今天的叶签已经全部完成";
-        if (wateringCount > 0) return "今天已经记录了 " + wateringCount + " 次浇水";
-        return habits.isEmpty() ? "写下今天的第一片叶签" : "今天还没有浇水记录";
+    private boolean allActiveForestHabitsCompleted() {
+        boolean hasActiveForestHabit = false;
+        for (Habit habit : habits) {
+            if (habit.mode != Habit.Mode.FOREST || !habit.hasActiveTree()) continue;
+            LocalDate date = dateFor(habit);
+            if (habit.isPaused(date) || habit.isWaitingForPeriodStart(date)) continue;
+            hasActiveForestHabit = true;
+            if (!habit.wateredOn(date)) return false;
+        }
+        return hasActiveForestHabit;
     }
 
     private View compactHabitCard(Habit habit) {
@@ -1822,18 +1575,11 @@ public final class MainActivity extends Activity {
 
     private void updateTodaySummaryInPlace() {
         TextView count = screenHost.findViewWithTag("today_summary_count");
-        TextView todoCount = screenHost.findViewWithTag("today_summary_todo_count");
         TextView state = screenHost.findViewWithTag("today_summary_state");
-        TextView detail = screenHost.findViewWithTag("today_summary_detail");
-        if (count == null && todoCount == null && state == null && detail == null) return;
+        if (count == null && state == null) return;
         int wateringCount = todayWateringCount();
-        int[] todoProgress = todayTodoProgress();
         if (count != null) count.setText(String.valueOf(wateringCount));
-        if (todoCount != null) todoCount.setText(todoProgress[0] + " / " + todoProgress[1]);
-        if (state != null) state.setText(todaySummaryState(
-                wateringCount, todoProgress[0], todoProgress[1]));
-        if (detail != null) detail.setText(todaySummaryDetail(
-                wateringCount, todoProgress[0], todoProgress[1]));
+        if (state != null) state.setText(todaySummaryState(wateringCount));
     }
 
     private void populateWateringRecords(LinearLayout records, Habit habit) {
@@ -2502,23 +2248,11 @@ public final class MainActivity extends Activity {
     private View buildHistoryPage() {
         LinearLayout content = pageColumn();
         content.addView(simpleHeader("成长足迹", "回头看，每一次坚持都有意义。", null));
-        LinearLayout stats = new LinearLayout(this);
-        stats.addView(statCard("操作记录", String.valueOf(totalActions())), weightedWithMargins(0, 0, 5, 0));
-        stats.addView(statCard("活跃天数", String.valueOf(activeDays())), weightedWithMargins(5, 0, 5, 0));
-        stats.addView(statCard("成熟植物", String.valueOf(habits.size())), weightedWithMargins(5, 0, 0, 0));
-        add(content, stats, -1, -2, 0, 22, 0, 0);
         LinearLayout calendarCard = card(SURFACE);
         calendarCard.setPadding(dp(15), dp(15), dp(15), dp(16));
         historyCalendarSwipeArea = calendarCard;
         renderHistoryCalendar(calendarCard);
         add(content, calendarCard, -1, -2, 0, 18, 0, 0);
-        historyTodoSection = new LinearLayout(this);
-        historyTodoSection.setOrientation(LinearLayout.VERTICAL);
-        historyTodoSection.setClipChildren(false);
-        historyTodoSection.setClipToPadding(false);
-        historyTodoSection.setPadding(0, 0, 0, dp(5));
-        renderHistoryTodoSection();
-        content.addView(historyTodoSection, new LinearLayout.LayoutParams(-1, -2));
         add(content, text("最近记录", 17, TEXT, true), -1, -2, 2, 22, 0, 4);
         List<View> timeline = timelineRows();
         if (timeline.isEmpty()) {
@@ -3572,12 +3306,12 @@ public final class MainActivity extends Activity {
         dialog.setCancelable(true);
         dialog.setCanceledOnTouchOutside(false);
 
-        String[] icons = {"🌳  🏜", "💧  🌵", "🍃  🌱"};
-        String[] titles = {"两种模式，两种坚持", "完成每个周期，见证植物成长", "叶签与花园，记录每一步"};
+        String[] icons = {"🌳  🏜", "💧  🌵", "🌱  🌳"};
+        String[] titles = {"两种模式，两种坚持", "完成每个周期，见证植物成长", "每棵植物都会留下"};
         String[] messages = {
                 "森林适合培养“多做一点”的习惯：每完成一次目标，就为植物浇一次水。\n沙漠适合管理“少做一点”的习惯：控制浇水次数，守住自己设定的上限。",
                 "在森林中，周期内达到目标次数即为成功；在沙漠中，不超过允许次数即为成功。\n每完成一个成功周期，植物都会向下一个成长阶段迈进。",
-                "叶签用来记录一次性待办，不影响植物成长。\n成年或枯萎的植物会留在花园，每次浇水和完成的叶签也会沉淀为足迹。"
+                "成年或枯萎的植物都会留在对应花园中。\n每次浇水也会沉淀为足迹，记录你一路坚持的过程。"
         };
         int[] step = {0};
         boolean[] transitioning = {false};
@@ -3770,18 +3504,12 @@ public final class MainActivity extends Activity {
 
     private void enableDeveloperMode(boolean copyCurrentData) {
         HabitStore developerStore = new HabitStore(this, HabitStore.DEVELOPER_PREFS);
-        TodoStore developerTodoStore = new TodoStore(this, TodoStore.DEVELOPER_PREFS);
         if (copyCurrentData) developerStore.save(habits); else developerStore.clear();
-        if (copyCurrentData) developerTodoStore.save(todos); else developerTodoStore.clear();
         developerPreferences.edit().clear().putBoolean(DEVELOPER_ENABLED, true).apply();
         developerMode = true;
         store = developerStore;
-        todoStore = developerTodoStore;
         habits.clear();
         habits.addAll(store.load());
-        todos.clear();
-        todos.addAll(todoStore.load());
-        normalizeTodoOrder();
         for (Habit habit : habits) setDeveloperDate(habit, LocalDate.now());
         activeHabit = null;
         evaluatedDate = "";
@@ -3796,12 +3524,8 @@ public final class MainActivity extends Activity {
         developerPreferences.edit().putBoolean(DEVELOPER_ENABLED, false).apply();
         developerMode = false;
         store = new HabitStore(this, HabitStore.NORMAL_PREFS);
-        todoStore = new TodoStore(this, TodoStore.NORMAL_PREFS);
         habits.clear();
         habits.addAll(store.load());
-        todos.clear();
-        todos.addAll(todoStore.load());
-        normalizeTodoOrder();
         activeHabit = null;
         evaluatedDate = "";
         page = Page.TODAY;
@@ -4032,18 +3756,10 @@ public final class MainActivity extends Activity {
             historyCalendarMonth = YearMonth.now();
             historySelectedDate = LocalDate.now();
             renderHistoryCalendar(card);
-            renderHistoryTodoSection();
         });
         LinearLayout.LayoutParams todayParams = new LinearLayout.LayoutParams(dp(40), dp(40));
         todayParams.gravity = Gravity.CENTER_VERTICAL;
         todayRow.addView(today, todayParams);
-        Button addTodo = calendarAddButton();
-        addTodo.setContentDescription("添加叶签");
-        addTodo.setOnClickListener(v -> showTodoDialog(null));
-        LinearLayout.LayoutParams addTodoParams = new LinearLayout.LayoutParams(dp(40), dp(40));
-        addTodoParams.setMargins(dp(8), 0, 0, 0);
-        addTodoParams.gravity = Gravity.CENTER_VERTICAL;
-        todayRow.addView(addTodo, addTodoParams);
         add(card, todayRow, -1, dp(48), 0, 5, 0, 0);
 
         add(card, buildCalendar(historyCalendarMonth, card), -1, -2, 0, 12, 0, 0);
@@ -4055,41 +3771,36 @@ public final class MainActivity extends Activity {
         int day = Math.min(historySelectedDate.getDayOfMonth(), historyCalendarMonth.lengthOfMonth());
         historySelectedDate = historyCalendarMonth.atDay(day);
         renderHistoryCalendar(card);
-        renderHistoryTodoSection();
     }
 
     private GridLayout buildCalendar(YearMonth month, LinearLayout card) {
         GridLayout grid = new GridLayout(this);
         grid.setColumnCount(7);
         String[] weekdays = {"一", "二", "三", "四", "五", "六", "日"};
-        for (String weekday : weekdays) grid.addView(calendarCell(weekday, false, false, false, 0));
+        for (String weekday : weekdays) grid.addView(calendarCell(weekday, false, false, false));
         int leading = month.atDay(1).getDayOfWeek().getValue() - 1;
-        for (int i = 0; i < leading; i++) grid.addView(calendarCell("", false, false, false, 0));
+        for (int i = 0; i < leading; i++) grid.addView(calendarCell("", false, false, false));
         for (int day = 1; day <= month.lengthOfMonth(); day++) {
             LocalDate date = month.atDay(day);
             View cell = calendarCell(String.valueOf(day), anyWatered(date),
-                    date.equals(LocalDate.now()), date.equals(historySelectedDate), todoDayState(date));
+                    date.equals(LocalDate.now()), date.equals(historySelectedDate));
             cell.setOnClickListener(v -> {
                 historySelectedDate = date;
                 renderHistoryCalendar(card);
-                renderHistoryTodoSection();
             });
             grid.addView(cell);
         }
         return grid;
     }
 
-    private View calendarCell(String value, boolean active, boolean today, boolean selected, int todoState) {
+    private View calendarCell(String value, boolean active, boolean today, boolean selected) {
         boolean selectedToday = selected && today;
-        int warm = Color.rgb(157, 111, 48);
-        int color = selectedToday ? Color.WHITE : selected || active || today
-                ? GREEN : todoState > 0 ? warm : MUTED;
-        TextView cell = text(value, 12, color, selected || active || today || todoState > 0);
+        int color = selectedToday ? Color.WHITE : selected || active || today ? GREEN : MUTED;
+        TextView cell = text(value, 12, color, selected || active || today);
         cell.setGravity(Gravity.CENTER);
         if (selectedToday) cell.setBackground(rounded(GREEN, 99));
         else if (selected) cell.setBackground(outlinedRounded(
                 active ? SOFT_GREEN : Color.TRANSPARENT, 99, GREEN, 2));
-        else if (todoState > 0) cell.setBackground(rounded(Color.rgb(249, 239, 214), 99));
         else if (active) cell.setBackground(rounded(SOFT_GREEN, 99));
         else if (today) cell.setBackground(outlinedRounded(Color.TRANSPARENT, 99, GREEN, 1));
         GridLayout.LayoutParams params = new GridLayout.LayoutParams();
@@ -4101,16 +3812,6 @@ public final class MainActivity extends Activity {
         return cell;
     }
 
-    private int todoDayState(LocalDate date) {
-        boolean found = false;
-        for (TodoItem item : todos) {
-            if (!item.date.equals(date)) continue;
-            found = true;
-            if (!item.completed) return 2;
-        }
-        return found ? 1 : 0;
-    }
-
     private View selectedHistoryDaySummary() {
         LinearLayout summary = card(Color.rgb(246, 247, 241));
         summary.setPadding(dp(13), dp(11), dp(13), dp(11));
@@ -4118,507 +3819,10 @@ public final class MainActivity extends Activity {
                 : historySelectedDate.format(DateTimeFormatter.ofPattern("yyyy年M月d日", Locale.CHINA));
         summary.addView(text(title, 14, TEXT, true));
         List<String> events = historyEventsOn(historySelectedDate);
-        List<TodoItem> dayTodos = todosOn(historySelectedDate);
-        int completed = 0;
-        for (TodoItem item : dayTodos) if (item.completed) completed++;
         String habitText = events.isEmpty() ? "当天没有习惯操作" : String.join("；", events);
-        String todoText = dayTodos.isEmpty() ? "没有叶签" : completed + " / " + dayTodos.size() + " 片叶签已完成";
-        add(summary, text(habitText + " · " + todoText,
-                12, events.isEmpty() && dayTodos.isEmpty() ? MUTED : GREEN, false), -1, -2, 0, 5, 0, 0);
+        add(summary, text(habitText,
+                12, events.isEmpty() ? MUTED : GREEN, false), -1, -2, 0, 5, 0, 0);
         return summary;
-    }
-
-    private List<TodoItem> todosOn(LocalDate date) {
-        List<TodoItem> result = new ArrayList<>();
-        for (TodoItem item : todos) if (item.date.equals(date)) result.add(item);
-        result.sort(Comparator.comparing((TodoItem item) -> item.completed)
-                .thenComparingInt(item -> item.order)
-                .thenComparing(item -> item.title));
-        return result;
-    }
-
-    private void renderHistoryTodoSection() {
-        if (historyTodoSection == null) return;
-        historyTodoSection.removeAllViews();
-        LinearLayout header = new LinearLayout(this);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout title = new LinearLayout(this);
-        title.setOrientation(LinearLayout.VERTICAL);
-        title.addView(text(historySelectedDate.equals(LocalDate.now())
-                ? "今日叶签" : "叶签", 17, TEXT, true));
-        title.addView(text(historySelectedDate.equals(LocalDate.now())
-                ? "记录今天要完成的小事" : shortDate(historySelectedDate) + "的园丁清单", 12, MUTED, false));
-        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        historyTodoSection.addView(header, new LinearLayout.LayoutParams(-1, dp(52)));
-
-        List<TodoItem> dayTodos = todosOn(historySelectedDate);
-        if (dayTodos.isEmpty()) {
-            LinearLayout empty = card(Color.rgb(246, 247, 241));
-            empty.setPadding(dp(16), dp(14), dp(16), dp(14));
-            empty.addView(text(historySelectedDate.isBefore(LocalDate.now())
-                    ? "这一天没有留下叶签" : "还没有叶签，写下一件想完成的小事吧。", 13, MUTED, false));
-            add(historyTodoSection, empty, -1, -2, 0, 7, 0, 4);
-            return;
-        }
-        List<TodoItem> pending = new ArrayList<>();
-        List<TodoItem> completed = new ArrayList<>();
-        for (TodoItem item : dayTodos) {
-            if (item.completed) completed.add(item); else pending.add(item);
-        }
-        add(historyTodoSection, todoSectionHeader("未完成", pending.size(), false), -1, -2, 1, 9, 1, 0);
-        if (pending.isEmpty()) {
-            add(historyTodoSection, text("这一天没有未完成的叶签", 12, MUTED, false),
-                    -1, -2, 12, 8, 0, 2);
-        } else {
-            for (TodoItem item : pending) add(historyTodoSection, todoRow(item), -1, -2, 0, 7, 0, 3);
-        }
-        if (!completed.isEmpty()) {
-            add(historyTodoSection, todoSectionHeader("已完成", completed.size(), true), -1, -2, 1, 17, 1, 0);
-            for (TodoItem item : completed) add(historyTodoSection, todoRow(item), -1, -2, 0, 7, 0, 3);
-        }
-        configureTodoListDrag(historyTodoSection);
-    }
-
-    private View todoSectionHeader(String label, int count, boolean completed) {
-        LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.addView(text(label, 13, completed ? MUTED : TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
-        row.addView(chip(String.valueOf(count), completed ? Color.rgb(235, 235, 230) : SOFT_GREEN,
-                completed ? MUTED : GREEN));
-        return row;
-    }
-
-    private View todoRow(TodoItem item) {
-        LinearLayout row = card(SURFACE);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setClickable(true);
-        row.setTag(item);
-        row.setContentDescription("编辑叶签：" + item.title);
-        row.setOnClickListener(v -> showTodoDialog(item));
-        row.setOnLongClickListener(v -> {
-            if (!(v.getParent() instanceof LinearLayout)) return false;
-            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-            ClipData data = ClipData.newPlainText("todo", item.id);
-            startOffsetDrag(v, data, item);
-            return true;
-        });
-        addDragPressFeedback(row, row);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dp(56));
-        row.setPadding(dp(10), dp(8), dp(9), dp(8));
-        Button check = new Button(this);
-        check.setText(item.completed ? "✓" : "");
-        check.setTextSize(10);
-        check.setTextColor(Color.WHITE);
-        check.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        check.setPadding(0, 0, 0, 0);
-        check.setMinWidth(0);
-        check.setMinHeight(0);
-        check.setMinimumWidth(0);
-        check.setMinimumHeight(0);
-        check.setStateListAnimator(null);
-        check.setBackground(item.completed ? rounded(GREEN, 99)
-                : outlinedRounded(Color.TRANSPARENT, 99, GREEN, 1));
-        check.setClickable(false);
-        check.setFocusable(false);
-        FrameLayout checkTarget = new FrameLayout(this);
-        checkTarget.setContentDescription(item.completed ? "叶签已完成" : "完成叶签");
-        FrameLayout.LayoutParams visibleCheckParams = new FrameLayout.LayoutParams(
-                dp(20), dp(20), Gravity.CENTER);
-        checkTarget.addView(check, visibleCheckParams);
-        LinearLayout.LayoutParams checkTargetParams = new LinearLayout.LayoutParams(dp(40), dp(40));
-        checkTargetParams.gravity = Gravity.CENTER_VERTICAL;
-        row.addView(checkTarget, checkTargetParams);
-
-        LinearLayout copy = new LinearLayout(this);
-        copy.setOrientation(LinearLayout.VERTICAL);
-        copy.setGravity(Gravity.CENTER_VERTICAL);
-        copy.setPadding(dp(12), 0, dp(4), 0);
-        TextView name = text(item.title, 15, item.completed ? MUTED : TEXT, true);
-        name.setSingleLine(true);
-        name.setEllipsize(TextUtils.TruncateAt.END);
-        FrameLayout nameFrame = new FrameLayout(this);
-        nameFrame.addView(name, new FrameLayout.LayoutParams(-2, -2));
-        View strike = new View(this);
-        strike.setBackgroundColor(MUTED);
-        strike.setPivotX(0f);
-        strike.setScaleX(item.completed ? 1f : 0f);
-        FrameLayout.LayoutParams strikeParams = new FrameLayout.LayoutParams(
-                1, Math.max(1, dp(1)), Gravity.CENTER_VERTICAL);
-        nameFrame.addView(strike, strikeParams);
-        copy.addView(nameFrame, new LinearLayout.LayoutParams(-2, -2));
-        name.post(() -> {
-            int measuredTextWidth = (int) Math.ceil(name.getPaint().measureText(name.getText().toString()));
-            int visibleTextWidth = Math.max(1, Math.min(measuredTextWidth, name.getWidth()));
-            FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) strike.getLayoutParams();
-            params.width = visibleTextWidth;
-            strike.setLayoutParams(params);
-            strike.setPivotX(0f);
-        });
-        if (!item.reminderTime.isEmpty()) {
-            copy.addView(text("提醒 " + item.reminderTime, 11, MUTED, false));
-        }
-        row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
-        checkTarget.setOnClickListener(v -> toggleTodo(item, row, checkTarget, check, name, strike));
-        if (item.id.equals(todoEntranceAnimationId)) {
-            row.setAlpha(0f);
-            row.setScaleX(.86f);
-            row.setScaleY(.86f);
-            row.setTranslationY(-dp(7));
-            row.post(() -> row.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
-                    .setDuration(380L).setInterpolator(new OvershootInterpolator(.55f)).start());
-        }
-        return row;
-    }
-
-    private void toggleTodo(TodoItem item, View row, View checkTarget, Button check,
-                            TextView title, View strike) {
-        if (todoToggleAnimationRunning) return;
-        todoToggleAnimationRunning = true;
-        checkTarget.setEnabled(false);
-        row.setClickable(false);
-        boolean wasCompleted = item.completed;
-        String oldCompletedAt = item.completedAt;
-        int oldOrder = item.order;
-        boolean completing = !wasCompleted;
-
-        if (completing) {
-            check.setText("✓");
-            check.setBackground(rounded(GREEN, 99));
-            check.setAlpha(0f);
-            check.setScaleX(.35f);
-            check.setScaleY(.35f);
-            check.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(280L)
-                    .setInterpolator(new OvershootInterpolator(.7f)).start();
-            ValueAnimator color = ValueAnimator.ofArgb(TEXT, MUTED);
-            color.setStartDelay(90L);
-            color.setDuration(260L);
-            color.addUpdateListener(value -> title.setTextColor((int) value.getAnimatedValue()));
-            color.start();
-            strike.setScaleX(0f);
-            strike.animate().scaleX(1f).setStartDelay(110L).setDuration(310L)
-                    .setInterpolator(new PathInterpolator(.20f, 0f, 0f, 1f)).start();
-            row.postDelayed(this::triggerWaterHaptic, 130L);
-        } else {
-            check.animate().alpha(0f).scaleX(.35f).scaleY(.35f).setDuration(190L).start();
-            ValueAnimator color = ValueAnimator.ofArgb(MUTED, TEXT);
-            color.setDuration(220L);
-            color.addUpdateListener(value -> title.setTextColor((int) value.getAnimatedValue()));
-            color.start();
-            strike.animate().scaleX(0f).setDuration(220L)
-                    .setInterpolator(new PathInterpolator(.40f, 0f, 1f, 1f)).start();
-        }
-
-        long exitDelay = completing ? 440L : 240L;
-        row.postDelayed(() -> row.animate().alpha(0f).scaleX(.88f).scaleY(.88f)
-                .translationX(dp(12)).setDuration(260L)
-                .setInterpolator(new PathInterpolator(.40f, 0f, 1f, 1f))
-                .withEndAction(() -> {
-                    item.completed = completing;
-                    item.completedAt = completing ? LocalDateTime.now().toString() : "";
-                    item.order = nextTodoOrder(item.date, item.completed, item);
-                    persistTodos();
-                    todoEntranceAnimationId = item.id;
-                    refreshHistoryTodoUi();
-                    screenHost.postDelayed(() -> {
-                        if (item.id.equals(todoEntranceAnimationId)) todoEntranceAnimationId = "";
-                    }, 650L);
-                    todoToggleAnimationRunning = false;
-                    if (completing) showTodoUndoBar(
-                            item, "叶签已完成", wasCompleted, oldCompletedAt, oldOrder, null);
-                }).start(), exitDelay);
-    }
-
-    private void refreshHistoryTodoUi() {
-        if (historyCalendarSwipeArea instanceof LinearLayout) {
-            renderHistoryCalendar((LinearLayout) historyCalendarSwipeArea);
-        }
-        renderHistoryTodoSection();
-        renderTodayTodoSection();
-        updateTodaySummaryInPlace();
-    }
-
-    private void showTodoDialog(TodoItem editing) {
-        showTodoDialog(editing, editing == null ? historySelectedDate : editing.date);
-    }
-
-    private void showTodoDialog(TodoItem editing, LocalDate suggestedDate) {
-        Dialog dialog = new Dialog(this);
-        dialog.setCancelable(true);
-        dialog.setCanceledOnTouchOutside(true);
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(22), dp(20), dp(22), dp(20));
-        panel.setBackground(rounded(SURFACE, 22));
-        FrameLayout dialogRoot = new FrameLayout(this);
-        dialogRoot.addView(panel, new FrameLayout.LayoutParams(-1, -2));
-        TextView heading = text(editing == null ? "写下一片叶签" : "编辑叶签", 20, TEXT, true);
-        heading.setGravity(Gravity.CENTER);
-        panel.addView(heading);
-        add(panel, text("叶签是一次性待办，不会影响树木成长。", 13, MUTED, false), -1, -2, 0, 7, 0, 0);
-
-        EditText name = new EditText(this);
-        name.setText(editing == null ? "" : editing.title);
-        name.setHint("请输入事件标题");
-        name.setTextSize(16);
-        name.setTextColor(TEXT);
-        name.setHintTextColor(MUTED);
-        name.setSingleLine(true);
-        name.setPadding(dp(14), 0, dp(14), 0);
-        name.setBackground(rounded(SOFT_GREEN, 12));
-        name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(40)});
-        add(panel, name, -1, dp(50), 0, 17, 0, 0);
-
-        LocalDate initialDate = editing == null ? suggestedDate : editing.date;
-        LinearLayout dateInputs = new LinearLayout(this);
-        dateInputs.setGravity(Gravity.CENTER);
-        WheelPickerView year = wheelPicker(1970, 2100, initialDate.getYear(), false);
-        WheelPickerView month = wheelPicker(1, 12, initialDate.getMonthValue(), true);
-        WheelPickerView day = wheelPicker(1, initialDate.lengthOfMonth(), initialDate.getDayOfMonth(), true);
-        year.setFormatter(value -> value + "年");
-        month.setFormatter(value -> value + "月");
-        day.setFormatter(value -> value + "日");
-        dateInputs.addView(year, new LinearLayout.LayoutParams(0, dp(126), 1.45f));
-        dateInputs.addView(month, new LinearLayout.LayoutParams(0, dp(126), 1f));
-        dateInputs.addView(day, new LinearLayout.LayoutParams(0, dp(126), 1f));
-        Runnable updateDayRange = () -> {
-            int oldDay = day.getValue();
-            int maxDay;
-            try { maxDay = YearMonth.of(year.getValue(), month.getValue()).lengthOfMonth(); }
-            catch (Exception ignored) { maxDay = 31; }
-            day.setMaxValue(maxDay);
-            day.setValue(Math.min(oldDay, maxDay));
-        };
-        year.setOnValueChangedListener((picker, oldValue, newValue) -> updateDayRange.run());
-        month.setOnValueChangedListener((picker, oldValue, newValue) -> updateDayRange.run());
-        add(panel, dateInputs, -1, dp(126), 0, 10, 0, 0);
-
-        LocalTime initialTime = LocalTime.now().plusHours(1).withMinute(0);
-        boolean hasReminder = editing != null && !editing.reminderTime.isEmpty();
-        if (hasReminder) {
-            try { initialTime = LocalTime.parse(editing.reminderTime); } catch (Exception ignored) { }
-        }
-        final boolean[] reminderEnabled = {hasReminder};
-        final int[] reminderClock = {initialTime.getHour(), initialTime.getMinute()};
-        Button reminderButton = secondaryButton(todoReminderButtonLabel(reminderEnabled[0], reminderClock));
-        reminderButton.setOnClickListener(v -> showTodoTimeOverlay(
-                dialogRoot, reminderEnabled, reminderClock, reminderButton));
-        add(panel, reminderButton, -1, dp(44), 0, 10, 0, 0);
-
-        TextView error = text("请填写名称，并选择有效日期", 12, DANGER, false);
-        error.setGravity(Gravity.CENTER);
-        error.setVisibility(View.GONE);
-        add(panel, error, -1, -2, 0, 7, 0, 0);
-
-        LinearLayout actions = new LinearLayout(this);
-        Button cancel = secondaryButton("取消");
-        Button save = primaryButton(editing == null ? "保存叶签" : "保存修改");
-        cancel.setOnClickListener(v -> dialog.dismiss());
-        save.setOnClickListener(v -> {
-            String title = name.getText().toString().trim();
-            LocalDate selected;
-            try {
-                selected = LocalDate.of(year.getValue(), month.getValue(), day.getValue());
-            } catch (Exception ignored) {
-                selected = null;
-            }
-            if (title.isEmpty() || selected == null) {
-                error.setVisibility(View.VISIBLE);
-                return;
-            }
-            String reminderTime = reminderEnabled[0]
-                    ? String.format(Locale.CHINA, "%02d:%02d", reminderClock[0], reminderClock[1]) : "";
-            if (editing == null) {
-                TodoItem created = new TodoItem(title, selected, reminderTime);
-                created.order = nextTodoOrder(selected, false, null);
-                todos.add(created);
-            } else {
-                boolean dateChanged = !editing.date.equals(selected);
-                editing.title = title;
-                editing.date = selected;
-                editing.reminderTime = reminderTime;
-                if (dateChanged) editing.order = nextTodoOrder(selected, editing.completed, editing);
-            }
-            persistTodos();
-            if (!reminderTime.isEmpty()) requestNotificationPermissionIfNeeded();
-            historySelectedDate = selected;
-            historyCalendarMonth = YearMonth.from(selected);
-            dialog.dismiss();
-            refreshHistoryTodoUi();
-        });
-        actions.addView(cancel, weightedWithMargins(0, 0, 6, 0));
-        actions.addView(save, weightedWithMargins(6, 0, 0, 0));
-        add(panel, actions, -1, dp(48), 0, 17, 0, 0);
-        if (editing != null) {
-            Button delete = dangerButton("删除这片叶签");
-            delete.setOnClickListener(v -> {
-                dialog.dismiss();
-                showTodoDeleteConfirmation(editing);
-            });
-            add(panel, delete, -1, dp(44), 0, 10, 0, 0);
-        }
-        dialog.setContentView(dialogRoot);
-        Window dialogWindow = dialog.getWindow();
-        if (dialogWindow != null) {
-            dialogWindow.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            dialogWindow.setDimAmount(.36f);
-        }
-        dialog.show();
-        if (dialogWindow != null) {
-            dialogWindow.setLayout(Math.min(dp(380), getResources().getDisplayMetrics().widthPixels - dp(38)),
-                    WindowManager.LayoutParams.WRAP_CONTENT);
-            dialogWindow.setGravity(Gravity.CENTER);
-        }
-    }
-
-    private String todoReminderButtonLabel(boolean enabled, int[] time) {
-        return enabled ? String.format(Locale.CHINA, "提醒时间  %02d:%02d", time[0], time[1])
-                : "＋ 添加提醒时间";
-    }
-
-    private void showTodoTimeOverlay(FrameLayout root, boolean[] enabled, int[] time, Button source) {
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(20), dp(19), dp(20), dp(18));
-        panel.setBackground(rounded(SURFACE, 22));
-        panel.setElevation(dp(14));
-        panel.setClickable(true);
-
-        TextView title = text("选择提醒时间", 20, TEXT, true);
-        title.setGravity(Gravity.CENTER);
-        panel.addView(title);
-
-        LinearLayout wheels = new LinearLayout(this);
-        wheels.setGravity(Gravity.CENTER);
-        WheelPickerView hour = wheelPicker(0, 23, time[0], true);
-        WheelPickerView minute = wheelPicker(0, 59, time[1], true);
-        hour.setFormatter(value -> String.format(Locale.CHINA, "%02d时", value));
-        minute.setFormatter(value -> String.format(Locale.CHINA, "%02d分", value));
-        wheels.addView(hour, new LinearLayout.LayoutParams(0, dp(138), 1));
-        wheels.addView(minute, new LinearLayout.LayoutParams(0, dp(138), 1));
-        add(panel, wheels, -1, dp(138), 0, 12, 0, 0);
-
-        FrameLayout overlay = new FrameLayout(this);
-        overlay.setBackgroundColor(Color.argb(92, 35, 43, 37));
-        overlay.setClickable(true);
-        overlay.setOnClickListener(v -> root.removeView(overlay));
-        FrameLayout.LayoutParams panelParams = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
-        panelParams.setMargins(dp(12), dp(12), dp(12), dp(12));
-        overlay.addView(panel, panelParams);
-
-        if (enabled[0]) {
-            Button remove = smallChoice("关闭提醒", false);
-            remove.setOnClickListener(v -> {
-                enabled[0] = false;
-                source.setText(todoReminderButtonLabel(false, time));
-                root.removeView(overlay);
-            });
-            LinearLayout removeRow = new LinearLayout(this);
-            removeRow.setGravity(Gravity.CENTER);
-            removeRow.addView(remove, new LinearLayout.LayoutParams(dp(96), dp(36)));
-            add(panel, removeRow, -1, dp(36), 0, 2, 0, 0);
-        }
-
-        LinearLayout actions = new LinearLayout(this);
-        Button cancel = secondaryButton("取消");
-        Button confirm = primaryButton("确定");
-        cancel.setOnClickListener(v -> root.removeView(overlay));
-        confirm.setOnClickListener(v -> {
-            time[0] = hour.getValue();
-            time[1] = minute.getValue();
-            enabled[0] = true;
-            source.setText(todoReminderButtonLabel(true, time));
-            root.removeView(overlay);
-        });
-        actions.addView(cancel, weightedWithMargins(0, 0, 6, 0));
-        actions.addView(confirm, weightedWithMargins(6, 0, 0, 0));
-        add(panel, actions, -1, dp(48), 0, 15, 0, 0);
-        root.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
-    }
-
-    private void showTodoDeleteConfirmation(TodoItem item) {
-        Dialog dialog = new Dialog(this);
-        dialog.setCancelable(true);
-        dialog.setCanceledOnTouchOutside(true);
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(22), dp(22), dp(22), dp(20));
-        panel.setBackground(rounded(SURFACE, 22));
-        TextView icon = text("🍂", 34, TEXT, false);
-        icon.setGravity(Gravity.CENTER);
-        panel.addView(icon, new LinearLayout.LayoutParams(-1, dp(48)));
-        TextView title = text("删除这片叶签？", 20, TEXT, true);
-        title.setGravity(Gravity.CENTER);
-        add(panel, title, -1, -2, 0, 8, 0, 0);
-        TextView message = text("“" + item.title + "”将从这一天的足迹中移除，且无法恢复。", 13, MUTED, false);
-        message.setGravity(Gravity.CENTER);
-        add(panel, message, -1, -2, 0, 9, 0, 0);
-        LinearLayout actions = new LinearLayout(this);
-        Button cancel = secondaryButton("取消");
-        Button confirm = dangerButton("确认删除");
-        cancel.setOnClickListener(v -> dialog.dismiss());
-        confirm.setOnClickListener(v -> {
-            todos.remove(item);
-            persistTodos();
-            dialog.dismiss();
-            refreshHistoryTodoUi();
-        });
-        actions.addView(cancel, weightedWithMargins(0, 0, 6, 0));
-        actions.addView(confirm, weightedWithMargins(6, 0, 0, 0));
-        add(panel, actions, -1, dp(48), 0, 20, 0, 0);
-        dialog.setContentView(panel);
-        Window window = dialog.getWindow();
-        if (window != null) {
-            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            window.setDimAmount(.38f);
-        }
-        dialog.show();
-        if (window != null) {
-            window.setLayout(Math.min(dp(360), getResources().getDisplayMetrics().widthPixels - dp(44)),
-                    WindowManager.LayoutParams.WRAP_CONTENT);
-            window.setGravity(Gravity.CENTER);
-        }
-    }
-
-    private void showTodoUndoBar(TodoItem item, String message, boolean previousCompleted,
-                                 String previousCompletedAt, int previousOrder, LocalDate previousDate) {
-        removeUndoWaterBar();
-        int generation = ++undoWaterGeneration;
-        LinearLayout bar = new LinearLayout(this);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(16), 0, dp(8), 0);
-        bar.setBackground(rounded(Color.rgb(47, 68, 55), 16));
-        bar.setElevation(dp(10));
-        bar.addView(text(message, 13, Color.WHITE, true), new LinearLayout.LayoutParams(0, -2, 1));
-        Button undo = new Button(this);
-        undo.setText("撤销");
-        undo.setTextSize(13);
-        undo.setTextColor(Color.rgb(205, 236, 211));
-        undo.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        undo.setAllCaps(false);
-        undo.setStateListAnimator(null);
-        undo.setBackgroundColor(Color.TRANSPARENT);
-        undo.setOnClickListener(v -> {
-            if (previousDate != null) item.date = previousDate;
-            else {
-                item.completed = previousCompleted;
-                item.completedAt = previousCompletedAt == null ? "" : previousCompletedAt;
-                item.order = previousOrder;
-            }
-            persistTodos();
-            removeUndoWaterBar();
-            refreshHistoryTodoUi();
-        });
-        bar.addView(undo, new LinearLayout.LayoutParams(dp(72), dp(46)));
-        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-1, dp(54), Gravity.BOTTOM);
-        params.setMargins(dp(16), 0, dp(16), dp(86));
-        screenHost.addView(bar, params);
-        undoWaterBar = bar;
-        bar.postDelayed(() -> {
-            if (generation == undoWaterGeneration) removeUndoWaterBar();
-        }, 5000L);
     }
 
     private List<String> historyEventsOn(LocalDate date) {
@@ -4679,7 +3883,6 @@ public final class MainActivity extends Activity {
             historySelectedDate = historyCalendarMonth.atDay(selectedDay);
             dialog.dismiss();
             renderHistoryCalendar(card);
-            renderHistoryTodoSection();
         });
         actions.addView(cancel, weightedWithMargins(0, 0, 6, 0));
         actions.addView(confirm, weightedWithMargins(6, 0, 0, 0));
@@ -4712,12 +3915,6 @@ public final class MainActivity extends Activity {
                 }
                 catch (Exception ignored) { }
             }
-        }
-        for (TodoItem item : todos) {
-            if (!item.completed) continue;
-            Map<String, Integer> day = events.computeIfAbsent(item.date, ignored -> new LinkedHashMap<>());
-            String event = "叶签 · " + item.title + " ✓";
-            day.put(event, day.getOrDefault(event, 0) + 1);
         }
         List<View> rows = new ArrayList<>();
         int count = 0;
@@ -4759,25 +3956,6 @@ public final class MainActivity extends Activity {
         String raw = date.toString();
         for (Habit habit : habits) if (habit.wateringDates.contains(raw)) return true;
         return false;
-    }
-
-    private int totalWaters() {
-        int total = 0;
-        for (Habit habit : habits) total += habit.totalWaterCount();
-        return total;
-    }
-
-    private int totalActions() {
-        int total = totalWaters();
-        for (TodoItem item : todos) if (item.completed) total++;
-        return total;
-    }
-
-    private int activeDays() {
-        Set<String> days = new HashSet<>();
-        for (Habit habit : habits) days.addAll(habit.wateringDates);
-        for (TodoItem item : todos) if (item.completed) days.add(item.date.toString());
-        return days.size();
     }
 
     private View progressBar(Habit habit) {
@@ -4833,19 +4011,6 @@ public final class MainActivity extends Activity {
             partialCycle = habit.periodProgress(date) / (float) Math.max(1, habit.targetCount);
         }
         return (completedCycles + partialCycle) / 30f;
-    }
-
-    private View statCard(String label, String value) {
-        LinearLayout view = card(SURFACE);
-        view.setGravity(Gravity.CENTER);
-        view.setPadding(dp(7), dp(13), dp(7), dp(13));
-        TextView number = text(value, 22, GREEN, true);
-        number.setGravity(Gravity.CENTER);
-        view.addView(number);
-        TextView caption = text(label, 11, MUTED, false);
-        caption.setGravity(Gravity.CENTER);
-        add(view, caption, -1, -2, 0, 3, 0, 0);
-        return view;
     }
 
     private View infoRow(String icon, String title, String detail) {
@@ -4957,10 +4122,6 @@ public final class MainActivity extends Activity {
         button.setElevation(dp(1));
         addPressFeedback(button);
         return button;
-    }
-
-    private Button calendarAddButton() {
-        return calendarSolidButton("＋", 23);
     }
 
     private Button calendarSolidButton(String label, int textSize) {
