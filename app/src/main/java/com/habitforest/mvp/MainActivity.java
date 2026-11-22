@@ -1091,7 +1091,7 @@ public final class MainActivity extends Activity {
             boolean desert = mode == Habit.Mode.DESERT;
             add(body, emptyState(desert ? "还没有沙漠植物" : "还没有森林树木",
                     desert ? "创建一个少做型习惯，培养耐旱植物。" : "创建一个坚持型习惯，从一颗种子开始。",
-                    desert ? "🏜" : "🌳", 66), -1, -2, 0, 10, 0, 3);
+                    desert ? "🌵" : "🌳", 66), -1, -2, 0, 10, 0, 3);
         } else {
             for (Habit habit : modeHabits) add(body, compactHabitCard(habit), -1, -2, 0, 10, 0, 3);
         }
@@ -1990,7 +1990,7 @@ public final class MainActivity extends Activity {
 
     private View gardenCard(Habit habit) {
         LinearLayout garden = card(habit.mode == Habit.Mode.DESERT
-                ? Color.rgb(246, 235, 214) : Color.rgb(225, 236, 218));
+                ? Color.rgb(249, 232, 198) : Color.rgb(225, 236, 218));
         garden.setTag(habit);
         garden.setPadding(dp(14), dp(14), dp(14), dp(14));
 
@@ -2117,7 +2117,7 @@ public final class MainActivity extends Activity {
         scroll.setFillViewport(true);
         scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         int canvasWidth = Math.max(dp(320), dp(178 + Math.max(0, trees.size() - 1) * 92));
-        GardenCanvasView canvas = new GardenCanvasView(this);
+        GardenCanvasView canvas = new GardenCanvasView(this, habit.mode);
         scroll.addView(canvas, new HorizontalScrollView.LayoutParams(canvasWidth, dp(310)));
 
         // Back-row trees are added first so the younger front row naturally overlaps them.
@@ -2617,7 +2617,7 @@ public final class MainActivity extends Activity {
         panel.setBackground(rounded(SURFACE, 22));
 
         boolean desertFailure = habit.mode == Habit.Mode.DESERT;
-        TextView icon = text(desertFailure ? "🏜" : "🌱", 34, TEXT, false);
+        TextView icon = text(desertFailure ? "🌵" : "🌱", 34, TEXT, false);
         icon.setGravity(Gravity.CENTER);
         panel.addView(icon, new LinearLayout.LayoutParams(-1, dp(48)));
         TextView title = text(desertFailure ? "提前结束失败周期？" : "提前开始下一周期？", 20, TEXT, true);
@@ -2833,7 +2833,7 @@ public final class MainActivity extends Activity {
         add(content, text("生长模式", 13, MUTED, true), -1, -2, 0, 20, 0, 8);
         LinearLayout modeRow = new LinearLayout(this);
         Button forestMode = secondaryButton("🌳  森林 · 按时浇水");
-        Button desertMode = secondaryButton("🏜  沙漠 · 控制浇水");
+        Button desertMode = secondaryButton("🌵  沙漠 · 控制浇水");
         Button[] modeChoices = {forestMode, desertMode};
         modeRow.addView(forestMode, weightedWithMargins(0, 0, 5, 0));
         modeRow.addView(desertMode, weightedWithMargins(5, 0, 0, 0));
@@ -3306,7 +3306,7 @@ public final class MainActivity extends Activity {
         dialog.setCancelable(true);
         dialog.setCanceledOnTouchOutside(false);
 
-        String[] icons = {"🌳  🏜", "💧  🌵", "🌱  🌳"};
+        String[] icons = {"🌳  🌵", "💧  🌵", "🌱  🌳"};
         String[] titles = {"两种模式，两种坚持", "完成每个周期，见证植物成长", "每棵植物都会留下"};
         String[] messages = {
                 "森林适合培养“多做一点”的习惯：每完成一次目标，就为植物浇一次水。\n沙漠适合管理“少做一点”的习惯：控制浇水次数，守住自己设定的上限。",
@@ -3434,7 +3434,7 @@ public final class MainActivity extends Activity {
         add(content, infoRow("✓", "30 个成功周期长成", "1、3、5、7、14 个成功周期构成五段成长路程。"), -1, -2, 0, 8, 0, 0);
         add(content, infoRow("◷", "自定义执行周期", "可设置每 N 天完成 M 次；达到 M 次才算一个成功周期。"), -1, -2, 0, 8, 0, 0);
         add(content, infoRow("💧", "森林模式", "周期内达到浇水目标则成长；未达标周期算一次旱死风险。"), -1, -2, 0, 8, 0, 0);
-        add(content, infoRow("🏜", "沙漠模式", "周期内不超过允许次数则成长；再记录一次会立即判定失败，并增加涝死风险。"), -1, -2, 0, 8, 0, 0);
+        add(content, infoRow("🌵", "沙漠模式", "周期内不超过允许次数则成长；再记录一次会立即判定失败，并增加涝死风险。"), -1, -2, 0, 8, 0, 0);
         add(content, infoRow("🍂", "阶段容错", "两种模式各阶段达到 1、1、2、3、7 次失败时永久枯萎。"), -1, -2, 0, 8, 0, 0);
         add(content, infoRow("🍂", "不可复苏", "枯萎树会留在花园，但不能继续浇水。"), -1, -2, 0, 8, 0, 0);
         add(content, infoRow("🌳", "成年树", "完成后永久留在花园，不会自动种新树。"), -1, -2, 0, 8, 0, 0);
@@ -3760,9 +3760,8 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams todayParams = new LinearLayout.LayoutParams(dp(40), dp(40));
         todayParams.gravity = Gravity.CENTER_VERTICAL;
         todayRow.addView(today, todayParams);
-        add(card, todayRow, -1, dp(48), 0, 5, 0, 0);
-
         add(card, buildCalendar(historyCalendarMonth, card), -1, -2, 0, 12, 0, 0);
+        add(card, todayRow, -1, dp(48), 0, 8, 0, 0);
         add(card, selectedHistoryDaySummary(), -1, -2, 0, 12, 0, 0);
     }
 
