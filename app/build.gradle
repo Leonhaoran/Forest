@@ -16,8 +16,8 @@ android {
         applicationId = "com.habitforest.mvp"
         minSdk = 26
         targetSdk = 33
-        versionCode = 38
-        versionName = "1.2.0"
+        versionCode = 47
+        versionName = "3.0.0"
         manifestPlaceholders = [appLabel: "习惯森林"]
     }
 

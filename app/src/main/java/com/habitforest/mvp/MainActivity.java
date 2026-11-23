@@ -39,6 +39,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.GridLayout;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -66,6 +67,12 @@ public final class MainActivity extends Activity {
     private static final int MUTED = Color.rgb(110, 119, 110);
     private static final int GREEN = Color.rgb(43, 100, 70);
     private static final int SOFT_GREEN = Color.rgb(226, 239, 228);
+    private static final int FOREST_SECTION_BG = Color.rgb(249, 250, 246);
+    private static final int FOREST_SECTION_BORDER = Color.rgb(196, 215, 199);
+    private static final int DESERT_SECTION_BG = Color.rgb(252, 248, 239);
+    private static final int DESERT_SECTION_BORDER = Color.rgb(225, 204, 163);
+    private static final int DESERT_SECTION_ACCENT = Color.rgb(246, 232, 201);
+    private static final int DESERT_SECTION_TEXT = Color.rgb(137, 93, 42);
     private static final int DISABLED_BUTTON = Color.rgb(235, 241, 236);
     private static final int DISABLED_BUTTON_TEXT = Color.argb(104, 43, 100, 70);
     private static final int DANGER = Color.rgb(153, 73, 61);
@@ -78,6 +85,7 @@ public final class MainActivity extends Activity {
     private static final String DEVELOPER_DATE_PREFIX = "date_";
     private static final String ONBOARDING_SETTINGS = "habit_forest_onboarding";
     private static final String ONBOARDING_COMPLETE = "complete";
+    private static final String USER_NAME = "user_name";
     private static final String TODAY_SECTION_ORDER = "today_section_order";
     private static final String GARDEN_SECTION_ORDER = "garden_section_order";
     private static final String[] SPECIES_NAMES = {"橡树", "松树", "椰子树"};
@@ -148,7 +156,11 @@ public final class MainActivity extends Activity {
     private float lastPointerRawY = Float.NaN;
     private View activeDraggedView;
 
-    private enum Page { TODAY, FOREST, HISTORY, CREATE, DETAIL, EDIT, PLANT, SETTINGS, DEVELOPER_SETUP }
+    private enum Page {
+        TODAY, FOREST, HISTORY, CREATE, DETAIL, EDIT, PLANT, SETTINGS,
+        SETTINGS_RULES, SETTINGS_DATA,
+        DEVELOPER_SETUP
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -170,9 +182,12 @@ public final class MainActivity extends Activity {
         }
         evaluateCompletedDays();
         render();
-        if (!developerMode && habits.isEmpty()
-                && !onboardingPreferences.getBoolean(ONBOARDING_COMPLETE, false)) {
+        boolean needsOnboarding = !developerMode && habits.isEmpty()
+                && !onboardingPreferences.getBoolean(ONBOARDING_COMPLETE, false);
+        if (needsOnboarding) {
             screenHost.post(() -> showOnboarding(true));
+        } else {
+            screenHost.post(() -> promptForUserNameIfMissing(this::render));
         }
     }
 
@@ -215,6 +230,8 @@ public final class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (page == Page.DEVELOPER_SETUP) {
+            go(Page.SETTINGS_DATA);
+        } else if (page == Page.SETTINGS_RULES || page == Page.SETTINGS_DATA) {
             go(Page.SETTINGS);
         } else if (page == Page.PLANT) {
             go(plantReturnPage);
@@ -644,6 +661,8 @@ public final class MainActivity extends Activity {
                 case EDIT: screen = buildHabitForm(activeHabit); break;
                 case PLANT: screen = buildPlantTreePage(); break;
                 case SETTINGS: screen = buildSettingsPage(); break;
+                case SETTINGS_RULES: screen = buildSettingsRulesPage(); break;
+                case SETTINGS_DATA: screen = buildSettingsDataPage(); break;
                 case DEVELOPER_SETUP: screen = buildDeveloperSetupPage(); break;
                 default: screen = buildTodayPage();
             }
@@ -678,7 +697,7 @@ public final class MainActivity extends Activity {
     private View createMainShell(View content, Page selected) {
         mainShell = new LinearLayout(this);
         mainShell.setOrientation(LinearLayout.VERTICAL);
-        mainShell.setBackgroundColor(BG);
+        mainShell.setBackgroundColor(Color.TRANSPARENT);
         mainContentHost = new FrameLayout(this);
         mainContentHost.addView(content, new FrameLayout.LayoutParams(-1, -1));
         currentMainContent = content;
@@ -862,7 +881,7 @@ public final class MainActivity extends Activity {
     private View withBottomNavigation(View content, Page selected) {
         LinearLayout shell = new LinearLayout(this);
         shell.setOrientation(LinearLayout.VERTICAL);
-        shell.setBackgroundColor(BG);
+        shell.setBackgroundColor(Color.TRANSPARENT);
         shell.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
         shell.addView(bottomNavigation(selected), new LinearLayout.LayoutParams(-1, dp(72)));
         return shell;
@@ -873,25 +892,42 @@ public final class MainActivity extends Activity {
         nav.setPadding(dp(12), dp(7), dp(12), dp(9));
         nav.setBackgroundColor(SURFACE);
         nav.setElevation(dp(10));
-        nav.addView(navButton("●\n今天", Page.TODAY, selected), weighted());
-        nav.addView(navButton("🌳\n花园", Page.FOREST, selected), weighted());
-        nav.addView(navButton("▦\n足迹", Page.HISTORY, selected), weighted());
-        nav.addView(navButton("⚙\n设置", Page.SETTINGS, selected), weighted());
+        nav.addView(navButton(R.drawable.nav_today_icon, "今天", Page.TODAY, selected), weighted());
+        nav.addView(navButton(R.drawable.nav_garden_icon, "花园", Page.FOREST, selected), weighted());
+        nav.addView(navButton(R.drawable.nav_history_icon, "足迹", Page.HISTORY, selected), weighted());
+        nav.addView(navButton(R.drawable.nav_settings_icon, "设置", Page.SETTINGS, selected), weighted());
         return nav;
     }
 
-    private Button navButton(String label, Page target, Page selected) {
-        Button button = new Button(this);
-        button.setText(label);
-        button.setTextSize(12);
-        button.setAllCaps(false);
+    private View navButton(int iconRes, String label, Page target, Page selected) {
+        LinearLayout button = new LinearLayout(this);
+        button.setOrientation(LinearLayout.VERTICAL);
         button.setGravity(Gravity.CENTER);
-        button.setStateListAnimator(null);
+        button.setPadding(dp(4), dp(3), dp(4), dp(3));
+        button.setClickable(true);
+        button.setFocusable(true);
+        button.setContentDescription(label);
         boolean active = target == selected;
-        button.setTextColor(active ? GREEN : MUTED);
-        button.setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
         button.setBackground(active ? rounded(SOFT_GREEN, 16) : null);
+
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(iconRes);
+        icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        icon.setAlpha(active ? 1f : .62f);
+        button.addView(icon, new LinearLayout.LayoutParams(dp(29), dp(29)));
+
+        TextView text = new TextView(this);
+        text.setText(label);
+        text.setTextSize(12);
+        text.setGravity(Gravity.CENTER);
+        text.setTextColor(active ? GREEN : MUTED);
+        text.setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
+        LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(-2, -2);
+        textParams.topMargin = dp(1);
+        button.addView(text, textParams);
+
         button.setOnClickListener(v -> go(target));
+        addPressFeedback(button);
         return button;
     }
 
@@ -908,8 +944,8 @@ public final class MainActivity extends Activity {
 
         SectionChevronView forestToggle = new SectionChevronView(this, todayForestCollapsed);
         LinearLayout forestHeader = todaySectionHeader(
-                "森林", forestHabits.size(), forestToggle, todayForestCollapsed);
-        LinearLayout forestSection = todaySectionContainer();
+                "森林", forestHabits.size(), false, forestToggle, todayForestCollapsed);
+        LinearLayout forestSection = todaySectionContainer(false);
         forestSection.setTag("FOREST");
         forestSection.addView(forestHeader, new LinearLayout.LayoutParams(-1, dp(48)));
         LinearLayout forestBody = todayHabitSectionBody(forestHabits, Habit.Mode.FOREST);
@@ -924,8 +960,8 @@ public final class MainActivity extends Activity {
 
         SectionChevronView desertToggle = new SectionChevronView(this, todayDesertCollapsed);
         LinearLayout desertHeader = todaySectionHeader(
-                "沙漠", desertHabits.size(), desertToggle, todayDesertCollapsed);
-        LinearLayout desertSection = todaySectionContainer();
+                "沙漠", desertHabits.size(), true, desertToggle, todayDesertCollapsed);
+        LinearLayout desertSection = todaySectionContainer(true);
         desertSection.setTag("DESERT");
         desertSection.addView(desertHeader, new LinearLayout.LayoutParams(-1, dp(48)));
         LinearLayout desertBody = todayHabitSectionBody(desertHabits, Habit.Mode.DESERT);
@@ -972,8 +1008,8 @@ public final class MainActivity extends Activity {
         return row;
     }
 
-    private LinearLayout todaySectionHeader(String title, int count, SectionChevronView toggle,
-                                            boolean collapsed) {
+    private LinearLayout todaySectionHeader(String title, int count, boolean desert,
+                                            SectionChevronView toggle, boolean collapsed) {
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -982,14 +1018,16 @@ public final class MainActivity extends Activity {
         header.setClickable(true);
         header.setFocusable(true);
         header.addView(text(title, 17, TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
-        TextView countChip = chip(String.valueOf(count), SOFT_GREEN, GREEN);
+        int accent = desert ? DESERT_SECTION_ACCENT : SOFT_GREEN;
+        int accentText = desert ? DESERT_SECTION_TEXT : GREEN;
+        TextView countChip = chip(String.valueOf(count), accent, accentText);
         countChip.setTag("today_section_count");
         countChip.setVisibility(collapsed ? View.VISIBLE : View.GONE);
         LinearLayout.LayoutParams chipParams = new LinearLayout.LayoutParams(-2, -2);
         chipParams.setMargins(0, 0, dp(8), 0);
         header.addView(countChip, chipParams);
         FrameLayout toggleBackground = new FrameLayout(this);
-        toggleBackground.setBackground(rounded(SOFT_GREEN, 99));
+        toggleBackground.setBackground(rounded(accent, 99));
         toggleBackground.addView(toggle, new FrameLayout.LayoutParams(-1, -1));
         header.addView(toggleBackground, new LinearLayout.LayoutParams(dp(34), dp(34)));
         addPressFeedback(header);
@@ -1019,12 +1057,15 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private LinearLayout todaySectionContainer() {
+    private LinearLayout todaySectionContainer(boolean desert) {
         LinearLayout container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
         container.setPadding(dp(8), dp(5), dp(8), dp(9));
-        container.setBackground(outlinedRounded(Color.rgb(249, 250, 246), 21,
-                Color.rgb(196, 215, 199), 1));
+        container.setBackground(outlinedRounded(
+                desert ? DESERT_SECTION_BG : FOREST_SECTION_BG,
+                21,
+                desert ? DESERT_SECTION_BORDER : FOREST_SECTION_BORDER,
+                1));
         container.setElevation(dp(1));
         container.setClipChildren(false);
         container.setClipToPadding(false);
@@ -1160,14 +1201,14 @@ public final class MainActivity extends Activity {
     }
 
     private View summaryCard() {
-        LinearLayout card = card(GREEN);
+        LinearLayout card = card(SOFT_GREEN);
         card.setPadding(dp(18), dp(17), dp(18), dp(17));
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.addView(text("概览", 16, Color.WHITE, true), new LinearLayout.LayoutParams(0, -2, 1));
+        top.addView(text("概览", 16, TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
         int wateringCount = todayWateringCount();
         String state = todaySummaryState(wateringCount);
-        TextView stateChip = chip(state, Color.rgb(218, 237, 222), GREEN);
+        TextView stateChip = chip(state, Color.rgb(207, 228, 212), GREEN);
         stateChip.setTag("today_summary_state");
         top.addView(stateChip);
         card.addView(top);
@@ -1180,7 +1221,7 @@ public final class MainActivity extends Activity {
                 new LinearLayout.LayoutParams(0, -2, 1));
         View divider = new View(this);
         divider.setTag("today_summary_desert_error_divider");
-        divider.setBackgroundColor(Color.argb(72, 255, 255, 255));
+        divider.setBackgroundColor(Color.rgb(174, 202, 179));
         divider.setVisibility(desertErrorCount > 0 ? View.VISIBLE : View.GONE);
         LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(dp(1), dp(48));
         dividerParams.setMargins(dp(12), 0, dp(12), 0);
@@ -1198,11 +1239,11 @@ public final class MainActivity extends Activity {
         LinearLayout metric = new LinearLayout(this);
         metric.setOrientation(LinearLayout.VERTICAL);
         metric.setGravity(Gravity.CENTER);
-        TextView number = text(value, 26, Color.WHITE, true);
+        TextView number = text(value, 26, GREEN, true);
         number.setGravity(Gravity.CENTER);
         number.setTag(tag);
         metric.addView(number, new LinearLayout.LayoutParams(-1, -2));
-        TextView caption = text(label, 12, Color.rgb(205, 224, 209), false);
+        TextView caption = text(label, 12, TEXT, false);
         caption.setGravity(Gravity.CENTER);
         add(metric, caption, -1, -2, 0, 3, 0, 0);
         return metric;
@@ -1833,7 +1874,7 @@ public final class MainActivity extends Activity {
 
     private View buildForestPage() {
         LinearLayout content = pageColumn();
-        content.addView(simpleHeader("我的花园", "一个习惯对应一座花园，每棵树都会留下。", null));
+        content.addView(simpleHeader(gardenOwnerTitle(), "一个习惯对应一座花园，每棵树都会留下。", null));
         List<Habit> forestHabits = new ArrayList<>();
         List<Habit> desertHabits = new ArrayList<>();
         for (Habit habit : habits) {
@@ -1906,17 +1947,20 @@ public final class MainActivity extends Activity {
         header.setPadding(dp(6), 0, 0, 0);
         header.setClickable(true);
         header.setFocusable(true);
-        TextView marker = text(desert ? "🌵" : "🌳", 23, TEXT, false);
-        marker.setGravity(Gravity.CENTER);
-        marker.setBackground(rounded(desert ? Color.rgb(246, 232, 201) : SOFT_GREEN, 12));
+        ImageView marker = new ImageView(this);
+        marker.setImageResource(desert
+                ? R.drawable.garden_desert_icon : R.drawable.garden_forest_icon);
+        marker.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        marker.setPadding(dp(3), dp(3), dp(3), dp(3));
+        marker.setBackground(rounded(desert ? DESERT_SECTION_ACCENT : SOFT_GREEN, 12));
         header.addView(marker, new LinearLayout.LayoutParams(dp(40), dp(40)));
         TextView label = text(title, 18, TEXT, true);
         LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(0, -2, 1);
         labelParams.setMargins(dp(11), 0, 0, 0);
         header.addView(label, labelParams);
         TextView countChip = chip(String.valueOf(count),
-                desert ? Color.rgb(246, 232, 201) : SOFT_GREEN,
-                desert ? Color.rgb(137, 93, 42) : GREEN);
+                desert ? DESERT_SECTION_ACCENT : SOFT_GREEN,
+                desert ? DESERT_SECTION_TEXT : GREEN);
         countChip.setTag("garden_section_count");
         countChip.setVisibility(collapsed ? View.VISIBLE : View.GONE);
         LinearLayout.LayoutParams countParams = new LinearLayout.LayoutParams(-2, -2);
@@ -1924,7 +1968,7 @@ public final class MainActivity extends Activity {
         header.addView(countChip, countParams);
         FrameLayout toggleBackground = new FrameLayout(this);
         toggleBackground.setBackground(rounded(
-                desert ? Color.rgb(246, 232, 201) : SOFT_GREEN, 99));
+                desert ? DESERT_SECTION_ACCENT : SOFT_GREEN, 99));
         toggleBackground.addView(toggle, new FrameLayout.LayoutParams(-1, -1));
         header.addView(toggleBackground, new LinearLayout.LayoutParams(dp(34), dp(34)));
         addPressFeedback(header);
@@ -1936,9 +1980,9 @@ public final class MainActivity extends Activity {
         container.setOrientation(LinearLayout.VERTICAL);
         container.setPadding(dp(8), dp(5), dp(8), dp(9));
         container.setBackground(outlinedRounded(
-                desert ? Color.rgb(252, 248, 239) : Color.rgb(249, 250, 246),
+                desert ? DESERT_SECTION_BG : FOREST_SECTION_BG,
                 21,
-                desert ? Color.rgb(225, 204, 163) : Color.rgb(196, 215, 199),
+                desert ? DESERT_SECTION_BORDER : FOREST_SECTION_BORDER,
                 1));
         container.setElevation(dp(1));
         container.setClipChildren(false);
@@ -3193,6 +3237,94 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private String userName() {
+        return onboardingPreferences == null ? ""
+                : onboardingPreferences.getString(USER_NAME, "").trim();
+    }
+
+    private String gardenOwnerTitle() {
+        String name = userName();
+        return name.isEmpty() ? "我的花园" : name + "的花园";
+    }
+
+    private void promptForUserNameIfMissing(Runnable afterSaved) {
+        if (!userName().isEmpty()) {
+            if (afterSaved != null) afterSaved.run();
+            return;
+        }
+        showUserNameDialog(true, afterSaved);
+    }
+
+    private void showUserNameDialog(boolean required, Runnable afterSaved) {
+        Dialog dialog = new Dialog(this);
+        dialog.setCancelable(!required);
+        dialog.setCanceledOnTouchOutside(false);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(22), dp(20), dp(22), dp(20));
+        panel.setBackground(rounded(SURFACE, 22));
+
+        TextView title = text(required ? "给花园起个名字" : "修改用户名称", 20, TEXT, true);
+        title.setGravity(Gravity.CENTER);
+        panel.addView(title);
+        add(panel, text("支持中文名和英文名，最多 20 个字符。", 13, MUTED, false),
+                -1, -2, 0, 8, 0, 0);
+
+        EditText input = new EditText(this);
+        input.setText(userName());
+        input.setHint("请输入你的名字");
+        input.setTextSize(16);
+        input.setTextColor(TEXT);
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(20)});
+        input.setPadding(dp(15), 0, dp(15), 0);
+        input.setBackground(rounded(SOFT_GREEN, 14));
+        add(panel, input, -1, dp(52), 0, 18, 0, 0);
+        TextView error = text("请输入 1～20 个字符的名称", 12, DANGER, false);
+        error.setVisibility(View.GONE);
+        add(panel, error, -1, -2, 2, 6, 0, 0);
+
+        LinearLayout actions = new LinearLayout(this);
+        if (!required) {
+            Button cancel = cancelButton();
+            cancel.setOnClickListener(v -> dialog.dismiss());
+            actions.addView(cancel, weightedWithMargins(0, 0, 6, 0));
+        }
+        Button confirm = primaryButton(required ? "保存并继续" : "保存");
+        confirm.setOnClickListener(v -> {
+            String name = input.getText().toString().trim();
+            if (name.isEmpty() || name.length() > 20) {
+                error.setVisibility(View.VISIBLE);
+                return;
+            }
+            onboardingPreferences.edit().putString(USER_NAME, name).apply();
+            dialog.dismiss();
+            if (afterSaved != null) afterSaved.run();
+        });
+        actions.addView(confirm, required
+                ? new LinearLayout.LayoutParams(-1, -1)
+                : weightedWithMargins(6, 0, 0, 0));
+        add(panel, actions, -1, dp(48), 0, 14, 0, 0);
+
+        dialog.setContentView(panel);
+        Window dialogWindow = dialog.getWindow();
+        if (dialogWindow != null) {
+            dialogWindow.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            dialogWindow.setDimAmount(.36f);
+        }
+        dialog.show();
+        if (dialogWindow != null) {
+            int maxWidth = Math.min(dp(360), getResources().getDisplayMetrics().widthPixels - dp(44));
+            dialogWindow.setLayout(maxWidth, WindowManager.LayoutParams.WRAP_CONTENT);
+            dialogWindow.setGravity(Gravity.CENTER);
+            dialogWindow.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        }
+        input.requestFocus();
+        input.setSelection(input.length());
+    }
+
     private void showOnboarding(boolean firstUse) {
         Dialog dialog = new Dialog(this);
         dialog.setCancelable(true);
@@ -3249,7 +3381,10 @@ public final class MainActivity extends Activity {
             onboardingPreferences.edit().putBoolean(ONBOARDING_COMPLETE, true).apply();
             panel.animate().alpha(0f).scaleX(.97f).scaleY(.97f).setDuration(170L)
                     .setInterpolator(new PathInterpolator(.40f, 0f, 1f, 1f))
-                    .withEndAction(dialog::dismiss).start();
+                    .withEndAction(() -> {
+                        dialog.dismiss();
+                        if (firstUse) promptForUserNameIfMissing(() -> go(Page.CREATE));
+                    }).start();
         });
         next.setOnClickListener(v -> {
             if (transitioning[0]) return;
@@ -3270,11 +3405,13 @@ public final class MainActivity extends Activity {
                     .setInterpolator(new PathInterpolator(.40f, 0f, 1f, 1f))
                     .withEndAction(() -> {
                         dialog.dismiss();
-                        if (firstUse) go(Page.CREATE);
+                        if (firstUse) promptForUserNameIfMissing(() -> go(Page.CREATE));
                     }).start();
         });
-        dialog.setOnCancelListener(value ->
-                onboardingPreferences.edit().putBoolean(ONBOARDING_COMPLETE, true).apply());
+        dialog.setOnCancelListener(value -> {
+            onboardingPreferences.edit().putBoolean(ONBOARDING_COMPLETE, true).apply();
+            if (firstUse) screenHost.post(() -> promptForUserNameIfMissing(() -> go(Page.CREATE)));
+        });
 
         dialog.setContentView(panel);
         Window dialogWindow = dialog.getWindow();
@@ -3321,28 +3458,49 @@ public final class MainActivity extends Activity {
 
     private View buildSettingsPage() {
         LinearLayout content = pageColumn();
-        content.addView(simpleHeader("设置", "了解树木成长与花园规则。", null));
-        add(content, text("成长规则", 17, TEXT, true), -1, -2, 2, 24, 0, 5);
-        add(content, infoRow("✓", "30 个成功周期长成", "1、3、5、7、14 个成功周期构成五段成长路程。"), -1, -2, 0, 8, 0, 0);
-        add(content, infoRow("◷", "自定义执行周期", "可设置每 N 天完成 M 次；达到 M 次才算一个成功周期。"), -1, -2, 0, 8, 0, 0);
-        add(content, infoRow("💧", "森林模式", "周期内达到浇水目标则成长；未达标周期算一次旱死风险。"), -1, -2, 0, 8, 0, 0);
-        add(content, infoRow("🌵", "沙漠模式", "周期内不超过允许次数则成长；再记录一次会立即判定失败，并增加涝死风险。"), -1, -2, 0, 8, 0, 0);
-        add(content, infoRow("🍂", "阶段容错", "两种模式各阶段达到 1、1、2、3、7 次失败时永久枯萎。"), -1, -2, 0, 8, 0, 0);
-        add(content, infoRow("🍂", "不可复苏", "枯萎树会留在花园，但不能继续浇水。"), -1, -2, 0, 8, 0, 0);
-        add(content, infoRow("🌳", "成年树", "完成后永久留在花园，不会自动种新树。"), -1, -2, 0, 8, 0, 0);
-        add(content, infoRow("🌱", "手动重新种植", "点击“再种一棵”并选择树种后，才开始新周期。"), -1, -2, 0, 8, 0, 0);
-        add(content, text("帮助", 17, TEXT, true), -1, -2, 2, 26, 0, 5);
-        View onboarding = infoRow("?", "新手引导", "重新查看三个核心规则");
-        onboarding.setOnClickListener(v -> showOnboarding(false));
-        add(content, onboarding, -1, -2, 0, 8, 0, 0);
-        add(content, text("数据与版本", 17, TEXT, true), -1, -2, 2, 26, 0, 5);
-        add(content, infoRow("⌂", "本地保存", "习惯和浇水记录只保存在这台手机上。"), -1, -2, 0, 8, 0, 0);
-        View versionRow = infoRow("i", "习惯森林", "版本 " + appVersionName());
+        content.addView(simpleHeader("设置", "管理个人资料并了解应用规则。", null));
+        add(content, settingsNavigationRow(R.drawable.settings_profile_icon,
+                "个人资料", userName(),
+                false, () -> showUserNameDialog(false, this::render)), -1, dp(76), 0, 24, 0, 0);
+        add(content, settingsNavigationRow(R.drawable.settings_rules_icon,
+                "成长规则", "查看植物成长、周期与枯萎规则",
+                true, () -> go(Page.SETTINGS_RULES)), -1, dp(76), 0, 10, 0, 0);
+        add(content, settingsNavigationRow(R.drawable.settings_help_icon,
+                "帮助", "重新查看新手引导",
+                false, () -> showOnboarding(false)), -1, dp(76), 0, 10, 0, 0);
+        add(content, settingsNavigationRow(R.drawable.settings_data_icon,
+                "数据与版本", "本地数据、版本与开发者选项",
+                true, () -> go(Page.SETTINGS_DATA)), -1, dp(76), 0, 10, 0, 24);
+        return scroll(content);
+    }
+
+    private View buildSettingsRulesPage() {
+        LinearLayout content = pageColumn();
+        content.addView(simpleHeader("成长规则", "了解周期、成长与枯萎机制。",
+                () -> go(Page.SETTINGS)));
+        add(content, infoRow(R.drawable.rules_growth_cycles_icon, "30 个成功周期长成", "1、3、5、7、14 个成功周期构成五段成长路程。"), -1, -2, 0, 8, 0, 0);
+        add(content, infoRow(R.drawable.rules_custom_cycle_icon, "自定义执行周期", "可设置每 N 天完成 M 次；达到 M 次才算一个成功周期。"), -1, -2, 0, 8, 0, 0);
+        add(content, infoRow(R.drawable.rules_forest_mode_icon, "森林模式", "周期内达到浇水目标则成长；未达标周期算一次旱死风险。"), -1, -2, 0, 8, 0, 0);
+        add(content, infoRow(R.drawable.rules_desert_mode_icon, "沙漠模式", "周期内不超过允许次数则成长；再记录一次会立即判定失败，并增加涝死风险。"), -1, -2, 0, 8, 0, 0);
+        add(content, infoRow(R.drawable.rules_tolerance_icon, "阶段容错", "两种模式各阶段达到 1、1、2、3、7 次失败时永久枯萎。"), -1, -2, 0, 8, 0, 0);
+        add(content, infoRow(R.drawable.rules_wilted_icon, "不可复苏", "枯萎树会留在花园，但不能继续浇水。"), -1, -2, 0, 8, 0, 0);
+        add(content, infoRow(R.drawable.rules_adult_tree_icon, "成年树", "完成后永久留在花园，不会自动种新树。"), -1, -2, 0, 8, 0, 0);
+        add(content, infoRow(R.drawable.rules_replant_icon, "手动重新种植", "点击“再种一棵”并选择树种后，才开始新周期。"), -1, -2, 0, 8, 0, 24);
+        return scroll(content);
+    }
+
+
+    private View buildSettingsDataPage() {
+        LinearLayout content = pageColumn();
+        content.addView(simpleHeader("数据与版本", "查看本地存储与当前版本。",
+                () -> go(Page.SETTINGS)));
+        add(content, infoRow(R.drawable.data_local_save_icon, "本地保存", "习惯和浇水记录只保存在这台手机上。"), -1, -2, 0, 8, 0, 0);
+        View versionRow = infoRow(R.drawable.data_version_icon, "习惯森林", "版本 " + appVersionName());
         if (isDebuggable() && !developerMode) versionRow.setOnClickListener(v -> handleDeveloperVersionTap());
         add(content, versionRow, -1, -2, 0, 8, 0, developerMode ? 0 : 24);
         if (developerMode) {
             add(content, text("开发者模式", 17, DEVELOPER_ORANGE, true), -1, -2, 2, 26, 0, 5);
-            add(content, infoRow("⚒", "测试数据已隔离", "当前所有操作都不会修改正式花园。"), -1, -2, 0, 8, 0, 0);
+            add(content, infoRow(R.drawable.data_sandbox_icon, "测试数据已隔离", "当前所有操作都不会修改正式花园。"), -1, -2, 0, 8, 0, 0);
             Button exitDeveloper = primaryButton("退出开发者模式");
             exitDeveloper.setOnClickListener(v -> disableDeveloperMode());
             add(content, exitDeveloper, -1, dp(48), 0, 12, 0, 24);
@@ -3350,9 +3508,40 @@ public final class MainActivity extends Activity {
         return scroll(content);
     }
 
+    private View settingsNavigationRow(int iconRes, String title, String subtitle,
+                                       boolean showChevron, Runnable action) {
+        LinearLayout row = card(SURFACE);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(12), dp(8), dp(10), dp(8));
+        ImageView iconView = new ImageView(this);
+        iconView.setImageResource(iconRes);
+        iconView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iconView.setPadding(dp(7), dp(7), dp(7), dp(7));
+        iconView.setBackground(rounded(SOFT_GREEN, 14));
+        row.addView(iconView, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        LinearLayout copy = new LinearLayout(this);
+        copy.setOrientation(LinearLayout.VERTICAL);
+        copy.setGravity(Gravity.CENTER_VERTICAL);
+        copy.addView(text(title, 16, TEXT, true));
+        add(copy, text(subtitle, 12, MUTED, false), -1, -2, 0, 3, 0, 0);
+        LinearLayout.LayoutParams copyParams = new LinearLayout.LayoutParams(0, -1, 1);
+        copyParams.setMargins(dp(13), 0, dp(6), 0);
+        row.addView(copy, copyParams);
+        if (showChevron) {
+            CalendarChevronView chevron = new CalendarChevronView(this, true);
+            chevron.setAlpha(.55f);
+            row.addView(chevron, new LinearLayout.LayoutParams(dp(28), dp(42)));
+        }
+        row.setContentDescription(title + "，" + subtitle);
+        row.setOnClickListener(v -> action.run());
+        addTodayPressFeedback(row);
+        return row;
+    }
+
     private View buildDeveloperSetupPage() {
         LinearLayout content = pageColumn();
-        content.addView(simpleHeader("开启开发者模式", "选择测试环境的起点。", () -> go(Page.SETTINGS)));
+        content.addView(simpleHeader("开启开发者模式", "选择测试环境的起点。", () -> go(Page.SETTINGS_DATA)));
         LinearLayout notice = card(Color.rgb(253, 239, 222));
         notice.setPadding(dp(17), dp(16), dp(17), dp(16));
         notice.addView(text("正式数据不会被修改", 17, DEVELOPER_ORANGE, true));
@@ -3926,6 +4115,26 @@ public final class MainActivity extends Activity {
         return row;
     }
 
+    private View infoRow(int iconRes, String title, String detail) {
+        LinearLayout row = card(SURFACE);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(14), dp(13), dp(14), dp(13));
+        ImageView iconView = new ImageView(this);
+        iconView.setImageResource(iconRes);
+        iconView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iconView.setPadding(dp(2), dp(2), dp(2), dp(2));
+        iconView.setBackground(rounded(SOFT_GREEN, 12));
+        row.addView(iconView, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        LinearLayout copy = new LinearLayout(this);
+        copy.setOrientation(LinearLayout.VERTICAL);
+        copy.setPadding(dp(12), 0, 0, 0);
+        copy.addView(text(title, 15, TEXT, true));
+        add(copy, text(detail, 12, MUTED, false), -1, -2, 0, 3, 0, 0);
+        row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
+        return row;
+    }
+
     private View timelineRow(String title, String detail) {
         LinearLayout row = card(SURFACE);
         row.setGravity(Gravity.START);
@@ -3968,8 +4177,16 @@ public final class MainActivity extends Activity {
     private ScrollView scroll(View content) {
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        scroll.setBackgroundColor(BG);
-        scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
+        scroll.setBackgroundColor(Color.TRANSPARENT);
+        ScrollableBackgroundLayout background = new ScrollableBackgroundLayout(this);
+        LinearLayout foreground = new LinearLayout(this);
+        foreground.setOrientation(LinearLayout.VERTICAL);
+        foreground.addView(content, new LinearLayout.LayoutParams(-1, -2));
+        View footerSpace = new View(this);
+        footerSpace.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        foreground.addView(footerSpace, new LinearLayout.LayoutParams(-1, dp(112)));
+        background.addView(foreground, new FrameLayout.LayoutParams(-1, -2));
+        scroll.addView(background, new ScrollView.LayoutParams(-1, -2));
         return scroll;
     }
 
