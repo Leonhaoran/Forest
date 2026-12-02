@@ -12,8 +12,12 @@ public final class GardenRulesSelfTest {
         verifiesMixedSpeciesGarden();
         verifiesFlexibleSchedules();
         verifiesCurrentPeriodPresentationRules();
+        verifiesDormancyOnlyTracksPreviousPeriod();
         verifiesPauseStartsAFreshPeriod();
         verifiesCurrentPeriodUndo();
+        verifiesSettlementBeforeWatering();
+        verifiesUndoRestoresStageMisses();
+        verifiesTrackedCycleFootprints();
         verifiesEarlyPeriodAdvance();
         verifiesDesertModeRules();
         verifiesDeveloperSimulationHelpers();
@@ -134,7 +138,7 @@ public final class GardenRulesSelfTest {
         check(exercise.periodDays == 14 && exercise.targetCount == 5,
                 "custom schedule changes should be stored on the habit");
 
-        GardenTree legacy = GardenTree.fromLegacy(0, 1, "2026-01-01", "", java.util.List.of("2026-01-01"));
+        GardenTree legacy = GardenTree.fromLegacy(0, 1, "2026-01-01", java.util.List.of("2026-01-01"));
         check(legacy.evaluatedPeriods > 1, "legacy data should not accrue retroactive misses after migration");
     }
 
@@ -150,6 +154,46 @@ public final class GardenRulesSelfTest {
         check(habit.water(planted), "partial period action should be accepted");
         check(habit.health(planted) == Habit.Health.IN_PROGRESS,
                 "an unfinished open period should be presented as in progress, not thirsty");
+    }
+
+    private static void verifiesDormancyOnlyTracksPreviousPeriod() {
+        LocalDate planted = LocalDate.now();
+        Habit forest = new Habit("阅读", 0, 2, 2);
+        for (int i = 0; i < 4; i++) {
+            LocalDate day = planted.plusDays(i * 2L);
+            forest.evaluate(day);
+            check(forest.water(day) && forest.water(day), "forest setup should complete each period");
+        }
+        LocalDate missed = planted.plusDays(8);
+        forest.evaluate(missed);
+        check(forest.water(missed) && forest.health(missed.plusDays(1)) != Habit.Health.DORMANT,
+                "an open period with partial progress should not trigger dormancy");
+        LocalDate following = missed.plusDays(2);
+        forest.evaluate(following);
+        check(forest.health(following) == Habit.Health.DORMANT, "the period after a miss should be dormant");
+        check(forest.water(following) && forest.water(following),
+                "dormancy should allow the full target to be completed");
+        check(forest.health(following.plusDays(1)) == Habit.Health.DORMANT,
+                "the previous period stays the same until the current period ends");
+        LocalDate recovered = following.plusDays(2);
+        forest.evaluate(recovered);
+        check(forest.currentMisses() == 1 && forest.health(recovered) != Habit.Health.DORMANT,
+                "a successful period should end dormancy while keeping the accumulated miss");
+        forest.evaluate(recovered.plusDays(2));
+        check(forest.health(recovered.plusDays(2)) == Habit.Health.WITHERED,
+                "a fatal miss should show withering");
+
+        Habit desert = new Habit("少吃甜食", 0, 2, 2, Habit.Mode.DESERT);
+        LocalDate flood = planted.plusDays(8);
+        desert.evaluate(flood);
+        check(desert.water(flood) && desert.water(flood), "desert setup should fail this period");
+        check(desert.health(flood) == Habit.Health.FLOODED, "current desert failure should show immediately");
+        LocalDate next = flood.plusDays(2);
+        desert.evaluate(next);
+        check(desert.health(next) == Habit.Health.DORMANT, "previous desert failure should trigger dormancy");
+        desert.evaluate(next.plusDays(2));
+        check(desert.currentMisses() == 1 && desert.health(next.plusDays(2)) == Habit.Health.DRY,
+                "a successful desert period should end dormancy");
     }
 
     private static void verifiesPauseStartsAFreshPeriod() {
@@ -184,6 +228,70 @@ public final class GardenRulesSelfTest {
         check(mature.undoLatestAction(finalDay), "the action that caused maturity should be undoable");
         check(mature.hasActiveTree() && mature.currentTreeWaterCount() == 29,
                 "undoing maturity should restore the active tree at 29 cycles");
+    }
+
+    private static void verifiesSettlementBeforeWatering() {
+        LocalDate planted = LocalDate.now();
+        Habit forest = new Habit("跨日阅读", 0);
+        check(forest.water(planted), "the first cycle should be completed");
+        check(!forest.water(planted.plusDays(2)), "watering should settle a fatal earlier miss first");
+        check(forest.health(planted.plusDays(2)) == Habit.Health.WITHERED
+                        && forest.totalWaterCount() == 1,
+                "a fatal missed cycle must leave no new watering record");
+
+        Habit desert = new Habit("跨日沙漠", 0, 1, 1, Habit.Mode.DESERT);
+        check(!desert.water(planted.plusDays(30)), "a desert plant should mature before accepting new water");
+        check(desert.health(planted.plusDays(30)) == Habit.Health.MATURE && desert.totalWaterCount() == 0,
+                "the new action must not change a plant that matured during settlement");
+    }
+
+    private static void verifiesUndoRestoresStageMisses() {
+        LocalDate planted = LocalDate.now();
+        Habit forest = new Habit("跨阶段撤销", 0);
+        for (int day = 0; day < 9; day++) {
+            if (day != 4) check(forest.water(planted.plusDays(day)), "the setup should complete eight cycles");
+        }
+        LocalDate ninth = planted.plusDays(9);
+        check(forest.currentMisses() == 1, "the old stage should have one miss");
+        check(forest.water(ninth) && forest.currentMisses() == 0, "advancing should clear the current stage misses");
+        check(forest.undoLatestAction(ninth), "stage advancement should be undoable");
+        check(forest.currentTreeWaterCount() == 8 && forest.currentMisses() == 1,
+                "undo should recover the original stage and its miss count");
+        check(forest.water(ninth) && forest.undoLatestAction(ninth) && forest.currentMisses() == 1,
+                "repeating the action and undo should preserve the same prior-stage count");
+    }
+
+    private static void verifiesTrackedCycleFootprints() {
+        LocalDate planted = LocalDate.now();
+        Habit forest = new Habit("追踪阅读", 0);
+        check(forest.water(planted) && hasFootprint(forest, planted, CycleFootprint.Result.COMPLETED),
+                "completed watering should leave a cycle footprint");
+        check(forest.undoLatestAction(planted) && forest.cycleFootprintsOn(planted).isEmpty(),
+                "undo should remove the matching cycle footprint");
+        check(forest.water(planted), "completion should be recordable again");
+        forest.evaluate(planted.plusDays(2));
+        check(hasFootprint(forest, planted.plusDays(1), CycleFootprint.Result.INTERRUPTED),
+                "a missed forest cycle should be recorded on its last day");
+
+        Habit desert = new Habit("追踪沙漠", 0, 1, 1, Habit.Mode.DESERT);
+        LocalDate tomorrow = planted.plusDays(1);
+        check(desert.evaluate(tomorrow) && hasFootprint(desert, planted, CycleFootprint.Result.COMPLETED),
+                "a no-water desert cycle should leave a footprint");
+        check(desert.water(tomorrow) && hasFootprint(desert, tomorrow, CycleFootprint.Result.INTERRUPTED),
+                "a failed desert cycle should leave a footprint immediately");
+        check(desert.undoLatestAction(tomorrow) && desert.cycleFootprintsOn(tomorrow).isEmpty(),
+                "undo should remove the desert failure footprint");
+        check(desert.pauseUntil(tomorrow.plusDays(3), tomorrow)
+                        && hasFootprint(desert, tomorrow.plusDays(2), CycleFootprint.Result.PAUSED),
+                "paused dates should show the pause in the calendar");
+        check(desert.resume(tomorrow.plusDays(1))
+                        && hasFootprint(desert, tomorrow, CycleFootprint.Result.PAUSED)
+                        && desert.cycleFootprintsOn(tomorrow.plusDays(2)).isEmpty(),
+                "early resume should keep only the dates actually paused");
+    }
+
+    private static boolean hasFootprint(Habit habit, LocalDate date, CycleFootprint.Result result) {
+        return habit.cycleFootprintsOn(date).stream().anyMatch(footprint -> footprint.result == result);
     }
 
     private static void verifiesEarlyPeriodAdvance() {
@@ -301,6 +409,8 @@ public final class GardenRulesSelfTest {
                 "a tolerated failed multi-day desert period should allow early advance");
         check(tolerant.advanceCompletedPeriod(failureDay) && tolerant.isWaitingForPeriodStart(failureDay),
                 "an advanced failed desert period should wait until tomorrow");
+        check(tolerant.health(failureDay.plusDays(1)) == Habit.Health.DORMANT,
+                "an early start should preserve the previous desert failure for the next period");
         check(!tolerant.water(failureDay),
                 "an advanced desert period must reject same-day actions to prevent repeated failures");
 

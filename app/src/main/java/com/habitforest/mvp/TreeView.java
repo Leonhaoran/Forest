@@ -151,9 +151,6 @@ final class TreeView extends View {
             case DORMANT:
                 canvas.drawText("💤", cx + size * .36f, ground - size * .66f, accentPaint);
                 break;
-            case RECOVERING:
-                canvas.drawText("✨", cx + size * .40f, ground - size * .66f, accentPaint);
-                break;
             case WITHERED:
                 canvas.drawText("🍂", cx + size * .38f, ground - size * .18f, accentPaint);
                 break;

@@ -25,6 +25,7 @@ final class Habit {
     int targetCount;
     final Mode mode;
     String pausedUntil;
+    private LocalDate pausedSince;
     final List<String> wateringDates;
     final List<GardenTree> trees;
 
@@ -93,9 +94,10 @@ final class Habit {
                 && plantedDate.toString().equals(previous.finishedOn);
         species = Math.max(0, Math.min(2, selectedSpecies));
         pausedUntil = "";
+        pausedSince = null;
         GardenTree planted = new GardenTree(species, plantedDate);
         trees.add(planted);
-        if (waitUntilTomorrow) planted.advanceCompletedPeriod(plantedDate.plusDays(1));
+        if (waitUntilTomorrow) planted.advanceCompletedPeriod(plantedDate.plusDays(1), false);
         else if (mode == Mode.DESERT) planted.evaluatedPeriods = 0;
         return true;
     }
@@ -108,6 +110,7 @@ final class Habit {
         if (until != null && today.isAfter(until)) {
             restartSchedule(active, until.plusDays(1));
             pausedUntil = "";
+            pausedSince = null;
             changed = true;
         }
         return (mode == Mode.DESERT
@@ -121,7 +124,10 @@ final class Habit {
     }
 
     boolean pauseUntil(LocalDate until, LocalDate today) {
-        if (!hasActiveTree() || until == null || until.isBefore(today)) return false;
+        GardenTree active = activeTree();
+        if (active == null || until == null || until.isBefore(today)) return false;
+        if (pausedSince == null || !isPaused(today)) pausedSince = today;
+        active.recordCycleResult(pausedSince, until, CycleFootprint.Result.PAUSED);
         pausedUntil = until.toString();
         return true;
     }
@@ -129,7 +135,11 @@ final class Habit {
     boolean resume(LocalDate date) {
         GardenTree active = activeTree();
         if (active == null || pausedUntil.isEmpty()) return false;
+        if (pausedSince != null && isPaused(date)) {
+            active.recordCycleResult(pausedSince, date.minusDays(1), CycleFootprint.Result.PAUSED);
+        }
         pausedUntil = "";
+        pausedSince = null;
         restartSchedule(active, date);
         return true;
     }
@@ -159,6 +169,7 @@ final class Habit {
     }
 
     boolean water(LocalDate date) {
+        evaluate(date);
         GardenTree active = activeTree();
         if (active == null || isPaused(date) || isWaitingForPeriodStart(date) || wateredOn(date)) return false;
         boolean recorded = mode == Mode.DESERT
@@ -182,7 +193,14 @@ final class Habit {
 
     boolean advanceCompletedPeriod(LocalDate date) {
         if (!canAdvanceCompletedPeriod(date)) return false;
-        activeTree().advanceCompletedPeriod(date.plusDays(1));
+        GardenTree tree = activeTree();
+        LocalDate start = currentPeriodStart(date);
+        boolean interrupted = mode == Mode.DESERT;
+        if (!tree.hasCycleResult(start)) {
+            tree.recordCycleResult(start, date, interrupted ? CycleFootprint.Result.INTERRUPTED
+                    : CycleFootprint.Result.COMPLETED);
+        }
+        tree.advanceCompletedPeriod(date.plusDays(1), interrupted);
         return true;
     }
 
@@ -332,7 +350,9 @@ final class Habit {
         if (isWaitingForPeriodStart(date)) return Health.WAITING;
         if (mode == Mode.DESERT && display.status == GardenTree.Status.ACTIVE) {
             int actions = display.actionsInPeriod(date, periodDays);
-            return actions >= targetCount ? Health.FLOODED : actions > 0 ? Health.DAMP : Health.DRY;
+            if (actions >= targetCount) return Health.FLOODED;
+            if (display.previousPeriodInterrupted(date, periodDays, targetCount, mode)) return Health.DORMANT;
+            return actions > 0 ? Health.DAMP : Health.DRY;
         }
         return display.health(date, periodDays, targetCount);
     }
@@ -353,6 +373,16 @@ final class Habit {
         return Collections.unmodifiableList(trees);
     }
 
+    List<CycleFootprint> cycleFootprintsOn(LocalDate date) {
+        List<CycleFootprint> results = new ArrayList<>();
+        for (GardenTree tree : trees) {
+            for (CycleFootprint footprint : tree.cycleFootprints) {
+                if (footprint.appearsOn(date)) results.add(footprint);
+            }
+        }
+        return results;
+    }
+
     private GardenTree displayTree() {
         GardenTree active = activeTree();
         return active != null ? active : latestTree();
@@ -368,6 +398,7 @@ final class Habit {
         object.put("targetCount", targetCount);
         object.put("mode", mode.name());
         object.put("pausedUntil", pausedUntil);
+        if (pausedSince != null) object.put("pausedSince", pausedSince.toString());
         JSONArray dates = new JSONArray();
         for (String date : wateringDates) dates.put(date);
         object.put("wateringDates", dates);
@@ -403,12 +434,11 @@ final class Habit {
                     legacySpecies,
                     object.optInt("waterCount", dates.size()),
                     lastWatered,
-                    object.optString("recoveredOn", ""),
                     dates
             ));
         }
         if (trees.isEmpty()) trees.add(new GardenTree(legacySpecies, LocalDate.now()));
-        return new Habit(
+        Habit habit = new Habit(
                 object.optString("id", UUID.randomUUID().toString()),
                 object.optString("name", "我的习惯"),
                 trees.isEmpty() ? legacySpecies : trees.get(trees.size() - 1).species,
@@ -419,6 +449,8 @@ final class Habit {
                 dates,
                 trees
         );
+        habit.pausedSince = parseDate(object.optString("pausedSince", ""), null);
+        return habit;
     }
 
     private static List<String> readDates(JSONArray array) {
@@ -445,7 +477,6 @@ final class Habit {
         IN_PROGRESS("本周期进行中"),
         HEALTHY("本周期已完成"),
         DORMANT("休眠"),
-        RECOVERING("正在复苏"),
         WITHERED("已经枯萎"),
         MATURE("已经长成");
 
